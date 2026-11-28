@@ -1,6 +1,6 @@
 {
   "name": "codex-memory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lossless Rust MCP server and skill bridging OpenAI Codex native local memories (~/.codex/memories) and Chronicle/Skysight desktop activity summaries to other AI agents.",
   "author": {
     "name": "linxuan-du"

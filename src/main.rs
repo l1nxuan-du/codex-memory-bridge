@@ -7,10 +7,10 @@ use codex_memory_bridge::activity::{ActivityGranularity, ActivitySection, Recent
 use codex_memory_bridge::backend::{
     AddAdHocMemoryNoteRequest, BackendConfig, ListMemoriesRequest, LocalMemoriesBackend,
     ReadMemoryRequest, SearchMatchMode, SearchMemoriesRequest, default_cache_dir,
-    default_codex_home, detect_memories_root,
+    default_codex_home, detect_memories_root, user_home_dir,
 };
 use codex_memory_bridge::install::{
-    DEFAULT_MAGPIE_BIN, DEFAULT_TARGET_AGENTS, InstallOptions, collect_status, run_install,
+    DEFAULT_TARGET_AGENTS, InstallOptions, collect_status, default_magpie_bin, run_install,
     run_uninstall,
 };
 use codex_memory_bridge::prompt::{PromptInjectFormat, format_prompt_inject};
@@ -70,9 +70,9 @@ enum Command {
         /// Target Magpie agent list (default excludes codex itself)
         #[arg(long, default_value = DEFAULT_TARGET_AGENTS)]
         agents: String,
-        /// Path to Magpie CLI binary
-        #[arg(long, default_value = DEFAULT_MAGPIE_BIN)]
-        magpie_bin: PathBuf,
+        /// Path to Magpie CLI binary (auto-detected per OS when omitted)
+        #[arg(long)]
+        magpie_bin: Option<PathBuf>,
         /// Skip Magpie registration (only run local agent takeover & hooks where MCP already exists)
         #[arg(long, default_value_t = false)]
         skip_magpie: bool,
@@ -83,8 +83,8 @@ enum Command {
 
     /// Revert native agent memory takeovers from backup and unregister from Magpie
     Uninstall {
-        #[arg(long, default_value = DEFAULT_MAGPIE_BIN)]
-        magpie_bin: PathBuf,
+        #[arg(long)]
+        magpie_bin: Option<PathBuf>,
         #[arg(long, default_value_t = false)]
         skip_magpie: bool,
         #[arg(long, default_value_t = false)]
@@ -204,7 +204,7 @@ enum CliSection {
 }
 
 fn default_home_dir() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()))
+    user_home_dir()
 }
 
 fn main() -> ExitCode {
@@ -250,7 +250,7 @@ fn main() -> ExitCode {
                 memories_root_override: cli.memories_root,
                 binary_path: exe,
                 cache_dir,
-                magpie_bin,
+                magpie_bin: magpie_bin.unwrap_or_else(default_magpie_bin),
                 target_agents: agents,
                 read_only: cli.read_only,
                 exclude_skysight: cli.exclude_skysight,
@@ -272,7 +272,7 @@ fn main() -> ExitCode {
                 memories_root_override: cli.memories_root,
                 binary_path: exe,
                 cache_dir,
-                magpie_bin,
+                magpie_bin: magpie_bin.unwrap_or_else(default_magpie_bin),
                 target_agents: DEFAULT_TARGET_AGENTS.to_string(),
                 read_only: cli.read_only,
                 exclude_skysight: cli.exclude_skysight,

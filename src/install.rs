@@ -12,6 +12,37 @@ use crate::path::path_is_inside;
 
 pub const DEFAULT_MAGPIE_BIN: &str = "/Applications/magpie.app/Contents/MacOS/magpie";
 pub const DEFAULT_TARGET_AGENTS: &str = "agy,antigravity,claude,claude-desktop,dsh,hermes";
+#[cfg(windows)]
+const BINARY_NAME: &str = "codex-memory-bridge.exe";
+#[cfg(not(windows))]
+const BINARY_NAME: &str = "codex-memory-bridge";
+
+pub fn default_magpie_bin() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let com = PathBuf::from(&local_app_data)
+                .join("Programs")
+                .join("magpie")
+                .join("magpie.com");
+            if com.is_file() {
+                return com;
+            }
+            let exe = PathBuf::from(&local_app_data)
+                .join("Programs")
+                .join("magpie")
+                .join("magpie.exe");
+            if exe.is_file() {
+                return exe;
+            }
+        }
+        PathBuf::from("magpie")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(DEFAULT_MAGPIE_BIN)
+    }
+}
 const HOOK_COMMAND_MARKER: &str = "codex-memory-bridge";
 const HOOK_SUBCMD_MARKER: &str = "prompt-inject";
 const SKILL_OWNERSHIP_MARKER: &str = "codex-memory MCP server";
@@ -250,15 +281,31 @@ fn atomic_write_preserving_perms(path: &Path, content: &str, default_mode: u32) 
     write_exclusive_temp_and_rename(path, content.as_bytes(), mode)
 }
 
-/// POSIX single-quoting so executable paths and flags with spaces work in `sh -c` hooks.
+/// Shell-quoting so executable paths and flags with spaces work in `SessionStart` hooks
+/// across both POSIX (`sh -c`) and Windows (`cmd.exe` / PowerShell).
 pub fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b':' | b'@'))
+    #[cfg(windows)]
     {
-        return s.to_string();
+        if !s.is_empty()
+            && s.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'/' | b'\\' | b'-' | b'_' | b'.' | b':' | b'@')
+            })
+        {
+            return s.to_string();
+        }
+        format!("\"{}\"", s.replace('"', "\\\""))
     }
-    format!("'{}'", s.replace('\'', "'\\''"))
+    #[cfg(not(windows))]
+    {
+        if !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b':' | b'@'))
+        {
+            return s.to_string();
+        }
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
 }
 
 fn build_hook_command(invoke_bin: &str, forwarded_flags: &[String], format_name: &str) -> String {
@@ -342,13 +389,15 @@ pub fn run_install(opts: &InstallOptions) -> Result<InstallReport, String> {
         Ok(())
     };
 
-    // 1. Symlink binary safely (NEVER delete an unrelated foreign binary!)
+    // 1. Symlink (Unix) or copy (Windows) binary safely (NEVER delete an unrelated foreign binary!)
     let local_bin_dir = opts.home_dir.join(".local").join("bin");
-    let link_path = local_bin_dir.join("codex-memory-bridge");
+    let link_path = local_bin_dir.join(BINARY_NAME);
     let resolved_binary =
         fs::canonicalize(&opts.binary_path).unwrap_or_else(|_| opts.binary_path.clone());
+    let resolved_link = fs::canonicalize(&link_path).ok();
 
-    if resolved_binary != link_path {
+    if resolved_link.as_deref() != Some(resolved_binary.as_path()) && resolved_binary != link_path {
+        #[cfg(unix)]
         match fs::symlink_metadata(&link_path) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
@@ -375,7 +424,6 @@ pub fn run_install(opts: &InstallOptions) -> Result<InstallReport, String> {
                                 std::process::id()
                             ));
                             let _ = fs::remove_file(&tmp_link);
-                            #[cfg(unix)]
                             std::os::unix::fs::symlink(&resolved_binary, &tmp_link)
                                 .map_err(|e| format!("create temp symlink failed: {e}"))?;
                             fs::rename(&tmp_link, &link_path)
@@ -405,7 +453,6 @@ pub fn run_install(opts: &InstallOptions) -> Result<InstallReport, String> {
                     fs::create_dir_all(&local_bin_dir).map_err(|e| e.to_string())?;
                     backup.binary_link_created = Some(link_path.display().to_string());
                     persist_checkpoint(&backup)?;
-                    #[cfg(unix)]
                     std::os::unix::fs::symlink(&resolved_binary, &link_path)
                         .map_err(|e| format!("symlink failed: {e}"))?;
                     actions.push(format!(
@@ -416,6 +463,44 @@ pub fn run_install(opts: &InstallOptions) -> Result<InstallReport, String> {
                 }
             }
             Err(err) => return Err(format!("stat {}: {err}", link_path.display())),
+        }
+
+        #[cfg(windows)]
+        {
+            let already_ours = backup.binary_link_created.as_deref()
+                == Some(link_path.to_str().unwrap_or(""));
+            if link_path.exists() && !already_ours {
+                return Err(format!(
+                    "refusing to overwrite existing binary at '{}'; remove it manually or invoke it directly",
+                    link_path.display()
+                ));
+            }
+            if opts.dry_run {
+                actions.push(format!(
+                    "[dry-run] copy {} -> {}",
+                    resolved_binary.display(),
+                    link_path.display()
+                ));
+            } else {
+                fs::create_dir_all(&local_bin_dir).map_err(|e| e.to_string())?;
+                backup.binary_link_created = Some(link_path.display().to_string());
+                persist_checkpoint(&backup)?;
+                let tmp_bin = local_bin_dir.join(format!(
+                    ".codex-memory-bridge.{}.tmp.exe",
+                    std::process::id()
+                ));
+                fs::copy(&resolved_binary, &tmp_bin)
+                    .map_err(|e| format!("copy binary failed: {e}"))?;
+                fs::rename(&tmp_bin, &link_path).map_err(|e| {
+                    let _ = fs::remove_file(&tmp_bin);
+                    format!("install binary failed: {e}")
+                })?;
+                actions.push(format!(
+                    "installed binary {} -> {}",
+                    resolved_binary.display(),
+                    link_path.display()
+                ));
+            }
         }
     }
 
@@ -1083,20 +1168,24 @@ pub fn run_uninstall(opts: &InstallOptions) -> Result<InstallReport, String> {
         );
     }
 
-    // 5. Remove binary symlink ONLY if created by us AND Magpie no longer depends on it
+    // 5. Remove installed binary symlink/copy ONLY if created by us AND Magpie no longer depends on it
     if !magpie_still_active {
         if let Some(link_str) = backup.binary_link_created.clone() {
             let lp = PathBuf::from(&link_str);
             if let Ok(meta) = fs::symlink_metadata(&lp) {
-                if meta.file_type().is_symlink() {
+                #[cfg(unix)]
+                let removable = meta.file_type().is_symlink();
+                #[cfg(windows)]
+                let removable = meta.is_file() || meta.file_type().is_symlink();
+                if removable {
                     if opts.dry_run {
-                        actions.push(format!("[dry-run] remove symlink {link_str}"));
+                        actions.push(format!("[dry-run] remove installed binary {link_str}"));
                     } else if let Err(e) = fs::remove_file(&lp) {
-                        errors.push(format!("remove symlink {link_str}: {e}"));
+                        errors.push(format!("remove {link_str}: {e}"));
                     } else {
                         backup.binary_link_created = None;
                         let _ = save_backup(&opts.cache_dir, &backup);
-                        actions.push(format!("removed binary symlink {link_str}"));
+                        actions.push(format!("removed installed binary {link_str}"));
                     }
                 }
             } else {
@@ -1121,7 +1210,9 @@ pub fn run_uninstall(opts: &InstallOptions) -> Result<InstallReport, String> {
         dry_run: opts.dry_run,
         binary_link: opts
             .home_dir
-            .join(".local/bin/codex-memory-bridge")
+            .join(".local")
+            .join("bin")
+            .join(BINARY_NAME)
             .display()
             .to_string(),
         magpie_registered: false,
@@ -1164,7 +1255,7 @@ pub fn collect_status(backend: &LocalMemoriesBackend, home_dir: &Path) -> Status
         })
         .unwrap_or(0);
 
-    let bin_link = home_dir.join(".local/bin/codex-memory-bridge");
+    let bin_link = home_dir.join(".local").join("bin").join(BINARY_NAME);
     let bin_ok = bin_link.is_file();
 
     let mut agents = Vec::new();
@@ -1202,6 +1293,13 @@ pub fn collect_status(backend: &LocalMemoriesBackend, home_dir: &Path) -> Status
     });
 
     // Claude Desktop
+    #[cfg(windows)]
+    let cd_cfg = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_dir.join("AppData").join("Roaming"))
+        .join("Claude")
+        .join("claude_desktop_config.json");
+    #[cfg(not(windows))]
     let cd_cfg = home_dir.join("Library/Application Support/Claude/claude_desktop_config.json");
     agents.push(AgentStatus {
         agent: "claude-desktop".into(),
@@ -1212,6 +1310,20 @@ pub fn collect_status(backend: &LocalMemoriesBackend, home_dir: &Path) -> Status
         startup_hook_installed: false,
         notes: "MCP via Magpie (Desktop app has no local SessionStart command hook)".into(),
     });
+
+    // Cursor (optional, reported when detected)
+    let cursor_cfg = home_dir.join(".cursor").join("mcp.json");
+    if cursor_cfg.is_file() {
+        agents.push(AgentStatus {
+            agent: "cursor".into(),
+            config_path: cursor_cfg.display().to_string(),
+            detected: true,
+            mcp_registered: file_contains(&cursor_cfg, "codex-memory"),
+            native_memory_taken_over: true,
+            startup_hook_installed: false,
+            notes: "MCP + Skill via Magpie".into(),
+        });
+    }
 
     // Hermes (root + profiles)
     let root_h = home_dir.join(".hermes/config.yaml");
@@ -2168,6 +2280,12 @@ mod tests {
             &["--read-only".into()],
             "claude-hook",
         );
+        #[cfg(windows)]
+        assert_eq!(
+            cmd,
+            "\"/Users/My User/.local/bin/codex-memory-bridge\" --read-only prompt-inject --format claude-hook"
+        );
+        #[cfg(not(windows))]
         assert_eq!(
             cmd,
             "'/Users/My User/.local/bin/codex-memory-bridge' --read-only prompt-inject --format claude-hook"

@@ -1,6 +1,6 @@
 [package]
 name = "codex-memory-bridge"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Lossless, high-performance Rust MCP server, SessionStart hook, and CLI bridging OpenAI Codex native local memories (~/.codex/memories) and Chronicle/Skysight desktop activity summaries to other AI agents."
 license = "MIT"

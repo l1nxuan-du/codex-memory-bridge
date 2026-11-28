@@ -53,6 +53,24 @@ impl BackendConfig {
     }
 }
 
+pub fn user_home_dir() -> PathBuf {
+    for key in ["HOME", "USERPROFILE"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+        let combined = format!("{drive}{path}");
+        if !combined.trim().is_empty() {
+            return PathBuf::from(combined);
+        }
+    }
+    PathBuf::from(".")
+}
+
 pub fn default_codex_home() -> PathBuf {
     if let Ok(val) = std::env::var("CODEX_HOME") {
         let trimmed = val.trim();
@@ -60,8 +78,7 @@ pub fn default_codex_home() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".codex")
+    user_home_dir().join(".codex")
 }
 
 pub fn default_cache_dir() -> PathBuf {
@@ -71,8 +88,7 @@ pub fn default_cache_dir() -> PathBuf {
             return PathBuf::from(trimmed).join("codex-memory-bridge");
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
+    user_home_dir()
         .join(".cache")
         .join("codex-memory-bridge")
 }
