@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "codex-memory": {
+      "command": "codex-memory-bridge",
+      "args": ["mcp"]
+    }
+  }
+}
