@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "codex-memory": {
-      "command": "codex-memory-bridge",
-      "args": ["mcp"]
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs"]
     }
   }
 }

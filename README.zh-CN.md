@@ -8,13 +8,11 @@
 
 ## 安装
 
-在仓库根目录执行以下命令，并确保 `PATH` 包含可执行文件所在的目录。
+在 Magpie 的「资源库 → Claude 插件」中导入 `l1nxuan-du/codex-memory-bridge`，勾选需要共享记忆的 Agent。确保 Agent 能从 `PATH` 找到 `node`（Node.js 18 或更高版本）。无需安装 Rust 或运行 npm。
 
-```bash
-cargo install --path . --locked
-```
+首次连接 MCP 时，插件会从 [GitHub Releases](https://github.com/l1nxuan-du/codex-memory-bridge/releases) 下载与插件版本匹配的程序，支持 Apple 芯片的 macOS、x64 Linux（glibc）和 x64 Windows。插件根据同一版本的 `SHA256SUMS.txt` 校验程序，再缓存到 `CLAUDE_PLUGIN_DATA/bin`。后续启动会校验缓存，可离线使用。若首次连接超时，下载完成后重新连接即可。
 
-在 Magpie 的「资源库 → Claude 插件」中导入本仓库，为需要共享记忆的 Agent 启用插件。
+在 Magpie 中更新或移除插件即可。移除插件会保留 Codex 的记忆文件。如需单独使用 CLI 或在其他平台编译，可在仓库根目录执行 `cargo install --path . --locked`，并将 MCP 客户端的启动命令设为 `codex-memory-bridge mcp`。
 
 ## 使用
 

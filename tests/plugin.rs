@@ -16,8 +16,9 @@ fn manifest_delegates_distribution_to_host() {
     assert!(plugin.get("hooks").is_none());
     assert_eq!(
         servers["mcpServers"][plugin["name"].as_str().unwrap()],
-        serde_json::json!({"command":"codex-memory-bridge", "args":["mcp"]})
+        serde_json::json!({"command":"node", "args":["${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs"]})
     );
+    assert!(std::path::Path::new("scripts/mcp.mjs").is_file());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "codex-memory-bridge"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Rust MCP server, optional startup prompt renderer, and CLI bridging OpenAI Codex native local memories (~/.codex/memories) and Chronicle/Skysight desktop activity summaries to other AI agents."
 license = "BSD-3-Clause-Attribution"

@@ -8,13 +8,11 @@ Agents can look up your preferences, project decisions, session summaries and de
 
 ## Installation
 
-From the repository root, install the executable and make sure it is on your `PATH`.
+In Magpie, open **Library → Claude plugins**, import `l1nxuan-du/codex-memory-bridge` and select the agents that should have access. Each agent needs `node` (Node.js 18 or newer) on its `PATH`. No Rust or npm install is required.
 
-```bash
-cargo install --path . --locked
-```
+On the first MCP connection, the plugin downloads the matching [GitHub Release](https://github.com/l1nxuan-du/codex-memory-bridge/releases) for Apple Silicon macOS, x64 Linux (glibc) or x64 Windows. It verifies the binary against the release’s `SHA256SUMS.txt` and caches it under `CLAUDE_PLUGIN_DATA/bin`. Later connections verify the cached file and work offline. If the first connection times out, reconnect once the download finishes.
 
-In Magpie, open **Library → Claude plugins**, import this repository and enable the plugin for the agents you want to share memory with.
+Update or remove the plugin in Magpie. Removing it leaves your Codex memories untouched. For a standalone CLI or another platform, run `cargo install --path . --locked` from the repository root and configure your MCP client to run `codex-memory-bridge mcp` directly.
 
 ## Usage
 
