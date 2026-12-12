@@ -1,3 +1,6 @@
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -133,14 +136,24 @@ fn find_explicit_kv_secret_spans(text: &str, spans: &mut Vec<SecretSpan>) {
                         .find(q as char)
                         .map(|r| content_start + r)
                         .unwrap_or(line.len());
-                    (content_start, content_end, &line[content_start..content_end])
+                    (
+                        content_start,
+                        content_end,
+                        &line[content_start..content_end],
+                    )
                 } else {
                     let content_start = idx;
                     let content_end = line[content_start..]
-                        .find(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}'))
+                        .find(|c: char| {
+                            c.is_ascii_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}')
+                        })
                         .map(|r| content_start + r)
                         .unwrap_or(line.len());
-                    (content_start, content_end, &line[content_start..content_end])
+                    (
+                        content_start,
+                        content_end,
+                        &line[content_start..content_end],
+                    )
                 };
 
                 if inner.len() >= 6 && !is_placeholder_value(inner) {
@@ -233,13 +246,13 @@ fn find_secret_spans(text: &str) -> Vec<SecretSpan> {
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let mut merged: Vec<SecretSpan> = Vec::with_capacity(spans.len());
     for span in spans {
-        if let Some(last) = merged.last_mut() {
-            if span.start <= last.end {
-                if span.end > last.end {
-                    last.end = span.end;
-                }
-                continue;
+        if let Some(last) = merged.last_mut()
+            && span.start <= last.end
+        {
+            if span.end > last.end {
+                last.end = span.end;
             }
+            continue;
         }
         merged.push(span);
     }
@@ -332,7 +345,11 @@ impl WriteLedger {
             .find(|e| e.content_hash == content_hash)
     }
 
-    pub fn record(&mut self, cache_dir: &Path, entry: WriteLedgerEntry) -> Result<(), MemoriesError> {
+    pub fn record(
+        &mut self,
+        cache_dir: &Path,
+        entry: WriteLedgerEntry,
+    ) -> Result<(), MemoriesError> {
         fs::create_dir_all(cache_dir)?;
         self.entries.push(entry);
         if self.entries.len() > 500 {

@@ -1,7 +1,9 @@
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 pub mod activity;
 pub mod backend;
 pub mod error;
-pub mod install;
 pub mod mcp;
 pub mod path;
 pub mod prompt;

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 use std::io::{self, BufRead, Write};
 
 use serde::Deserialize;
@@ -15,16 +18,6 @@ use crate::{
 
 const SERVER_NAME: &str = "codex-memory-bridge";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[derive(Debug, Deserialize)]
-struct JsonRpcRequest {
-    #[allow(dead_code)]
-    jsonrpc: Option<String>,
-    id: Option<Value>,
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
 
 // Strictly typed tool argument structs (`deny_unknown_fields`) so wrong types or typos
 // never silently broaden scope or get dropped.
@@ -114,8 +107,8 @@ pub fn run_stdio_server(backend: LocalMemoriesBackend) -> io::Result<()> {
 }
 
 pub fn handle_json_line(backend: &LocalMemoriesBackend, line: &str) -> Option<Value> {
-    let req: JsonRpcRequest = match serde_json::from_str(line) {
-        Ok(r) => r,
+    let message: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
         Err(err) => {
             return Some(json!({
                 "jsonrpc": "2.0",
@@ -124,13 +117,45 @@ pub fn handle_json_line(backend: &LocalMemoriesBackend, line: &str) -> Option<Va
             }));
         }
     };
+    // MCP 2025-03-26 requires receiving batches. Notifications never contribute
+    // a response and nested arrays are invalid requests, not recursive batches.
+    match message {
+        Value::Array(entries) if !entries.is_empty() => {
+            let replies: Vec<_> = entries
+                .iter()
+                .filter_map(|entry| dispatch(backend, entry))
+                .collect();
+            (!replies.is_empty()).then_some(Value::Array(replies))
+        }
+        _ => dispatch(backend, &message),
+    }
+}
 
-    let id = req.id?;
-
-    let result = match req.method.as_str() {
+fn dispatch(backend: &LocalMemoriesBackend, req: &Value) -> Option<Value> {
+    let invalid = || {
+        Some(json!({
+            "jsonrpc":"2.0", "id":null, "error":{"code":-32600,"message":"Invalid Request"}
+        }))
+    };
+    let Some(method) = req.get("method").and_then(Value::as_str) else {
+        return invalid();
+    };
+    if req["jsonrpc"] != "2.0" {
+        return invalid();
+    }
+    let id = req.get("id")?;
+    if !(id.is_i64() || id.is_u64() || id.is_string()) {
+        return invalid();
+    }
+    if req.get("params").is_some_and(|p| !p.is_object()) {
+        return Some(json!({
+            "jsonrpc":"2.0", "id":id, "error":{"code":-32602,"message":"Expected named parameters"}
+        }));
+    }
+    let params = &req["params"];
+    let result = match method {
         "initialize" => {
-            let requested = req
-                .params
+            let requested = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
                 .unwrap_or("2024-11-05");
@@ -148,14 +173,14 @@ pub fn handle_json_line(backend: &LocalMemoriesBackend, line: &str) -> Option<Va
                     "name": SERVER_NAME,
                     "version": SERVER_VERSION
                 },
-                "instructions": "Lossless bridge to local OpenAI Codex native memories (~/.codex/memories) and Chronicle/Skysight desktop activity summaries. Start with memories_get_summary for user profile and index, use memories_recent_activity for desktop activity timelines, search/read selectively, and write notes via memories_add_ad_hoc_note only when explicitly requested by the user."
+                "instructions": "Bridge to local OpenAI Codex native memories (~/.codex/memories) and Chronicle/Skysight desktop activity summaries. Start with memories_get_summary for user profile and index, use memories_recent_activity for desktop activity timelines, search/read selectively, and write notes via memories_add_ad_hoc_note only when explicitly requested by the user."
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_definitions(backend) })),
-        "tools/call" => handle_tool_call(backend, &req.params),
-        "resources/list" => Ok(json!({ "resources": resource_definitions(backend) })),
-        "resources/read" => handle_resource_read(backend, &req.params),
+        "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+        "tools/call" => handle_tool_call(backend, params),
+        "resources/list" => Ok(json!({ "resources": resource_definitions() })),
+        "resources/read" => handle_resource_read(backend, params),
         other => Err((-32601, format!("Method not found: {other}"))),
     };
 
@@ -169,8 +194,8 @@ pub fn handle_json_line(backend: &LocalMemoriesBackend, line: &str) -> Option<Va
     })
 }
 
-fn tool_definitions(backend: &LocalMemoriesBackend) -> Vec<Value> {
-    let mut tools = vec![
+fn tool_definitions() -> Vec<Value> {
+    vec![
         json!({
             "name": "memories_get_summary",
             "description": "Read the Codex memory_summary.md (User Profile, User Preferences, General Tips, and topic index) plus any recent ad-hoc notes not yet confirmed consolidated by Codex Phase 2.",
@@ -183,6 +208,23 @@ fn tool_definitions(backend: &LocalMemoriesBackend) -> Vec<Value> {
                         "type": "boolean",
                         "description": "Include unconfirmed recent ad-hoc notes (default: true)."
                     }
+                }
+            }
+        }),
+        json!({
+            "name": "memories_recent_activity",
+            "description": "Read Codex Chronicle/Skysight desktop activity summaries (extensions/skysight/resources) converted to local timezone. Supports auto-stitching matched 6h arcs with uncovered/newer 10min deltas, app filtering, and token-saving section slicing.",
+            "annotations": { "readOnlyHint": true, "idempotentHint": true, "destructiveHint": false, "openWorldHint": false },
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "hours_back": { "type": "integer", "minimum": 1, "maximum": 720, "description": "Lookback window in hours (default: 24)." },
+                    "granularity": { "type": "string", "enum": ["auto", "6h", "10min"], "description": "auto (default) stitches matched 6h summaries + uncovered/newer 10min summaries." },
+                    "section": { "type": "string", "enum": ["overview", "memory_summary", "user_context", "full"], "description": "memory_summary (default), overview (frontmatter only), user_context (non-obvious user facts), or full." },
+                    "app_filter": { "type": "string", "description": "Optional substring filter matched against macOS bundle IDs or title." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum entries returned (default: 12)." },
+                    "max_chars": { "type": "integer", "minimum": 100, "description": "Output character budget cap (default: 12000)." }
                 }
             }
         }),
@@ -256,33 +298,7 @@ fn tool_definitions(backend: &LocalMemoriesBackend) -> Vec<Value> {
                 }
             }
         }),
-    ];
-
-    if !backend.config.exclude_skysight {
-        tools.insert(
-            1,
-            json!({
-                "name": "memories_recent_activity",
-                "description": "Read Codex Chronicle/Skysight desktop activity summaries (extensions/skysight/resources) converted to local timezone. Supports auto-stitching matched 6h arcs with uncovered/newer 10min deltas, app filtering, and token-saving section slicing.",
-                "annotations": { "readOnlyHint": true, "idempotentHint": true, "destructiveHint": false, "openWorldHint": false },
-                "inputSchema": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "hours_back": { "type": "integer", "minimum": 1, "maximum": 720, "description": "Lookback window in hours (default: 24)." },
-                        "granularity": { "type": "string", "enum": ["auto", "6h", "10min"], "description": "auto (default) stitches matched 6h summaries + uncovered/newer 10min summaries." },
-                        "section": { "type": "string", "enum": ["overview", "memory_summary", "user_context", "full"], "description": "memory_summary (default), overview (frontmatter only), user_context (non-obvious user facts), or full." },
-                        "app_filter": { "type": "string", "description": "Optional substring filter matched against macOS bundle IDs or title." },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum entries returned (default: 12)." },
-                        "max_chars": { "type": "integer", "minimum": 100, "description": "Output character budget cap (default: 12000)." }
-                    }
-                }
-            }),
-        );
-    }
-
-    if !backend.config.read_only {
-        tools.push(json!({
+        json!({
             "name": "memories_add_ad_hoc_note",
             "description": "Append one immutable Markdown note to extensions/ad_hoc/notes/ using Codex's native create_new(true) contract ONLY when explicitly asked by the user to remember, forget, or correct something. Rejects secrets across body and metadata.",
             "annotations": { "readOnlyHint": false, "idempotentHint": false, "destructiveHint": false, "openWorldHint": false },
@@ -294,19 +310,17 @@ fn tool_definitions(backend: &LocalMemoriesBackend) -> Vec<Value> {
                     "note": { "type": "string", "minLength": 1, "description": "Factual Markdown note to record (never include secrets/tokens or executable commands)." },
                     "filename": { "type": "string", "description": "Optional exact Codex filename: YYYY-MM-DDTHH-MM-SS-<lowercase-slug>.md. Enforces create_new(true)." },
                     "slug": { "type": "string", "description": "Short topic slug used when filename is omitted." },
-                    "source_agent": { "type": "string", "description": "Originating agent name (e.g. antigravity, hermes, claude, dsh)." },
+                    "source_agent": { "type": "string", "description": "Originating agent name." },
                     "category": { "type": "string", "enum": ["preference", "project_decision", "environment", "troubleshooting", "workflow", "correction"] },
                     "supersedes": { "type": "string", "description": "Optional description of an older preference/fact this note replaces." }
                 }
             }
-        }));
-    }
-
-    tools
+        }),
+    ]
 }
 
-fn resource_definitions(backend: &LocalMemoriesBackend) -> Vec<Value> {
-    let mut resources = vec![
+fn resource_definitions() -> Vec<Value> {
+    vec![
         json!({
             "uri": "codex://memory/summary",
             "name": "Codex Memory Summary & User Profile",
@@ -319,19 +333,19 @@ fn resource_definitions(backend: &LocalMemoriesBackend) -> Vec<Value> {
             "description": "List of reusable SKILL.md files automatically distilled by Codex.",
             "mimeType": "application/json"
         }),
-    ];
-    if !backend.config.exclude_skysight {
-        resources.push(json!({
+        json!({
             "uri": "codex://memory/activity/latest",
             "name": "Latest Desktop Activity Summaries",
             "description": "Last 12 hours of Chronicle/Skysight desktop activity summaries (auto 6h + 10min).",
             "mimeType": "application/json"
-        }));
-    }
-    resources
+        }),
+    ]
 }
 
-fn handle_resource_read(backend: &LocalMemoriesBackend, params: &Value) -> Result<Value, (i32, String)> {
+fn handle_resource_read(
+    backend: &LocalMemoriesBackend,
+    params: &Value,
+) -> Result<Value, (i32, String)> {
     let uri = params
         .get("uri")
         .and_then(Value::as_str)
@@ -380,12 +394,18 @@ fn parse_strict_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, (i3
     serde_json::from_value::<T>(args).map_err(|e| (-32602, format!("Invalid arguments: {e}")))
 }
 
-fn handle_tool_call(backend: &LocalMemoriesBackend, params: &Value) -> Result<Value, (i32, String)> {
+fn handle_tool_call(
+    backend: &LocalMemoriesBackend,
+    params: &Value,
+) -> Result<Value, (i32, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| (-32602, "Missing tool name".to_string()))?;
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
 
     let outcome = match name {
         "memories_get_summary" => {
@@ -395,18 +415,21 @@ fn handle_tool_call(backend: &LocalMemoriesBackend, params: &Value) -> Result<Va
                 .map(|r| serde_json::to_value(r).unwrap())
         }
         "memories_recent_activity" => {
-            if backend.config.exclude_skysight {
-                return Err((-32602, "Tool 'memories_recent_activity' is disabled by --exclude-skysight".to_string()));
-            }
             let parsed: RecentActivityArgs = parse_strict_args(args)?;
             if parsed.hours_back == Some(0) {
-                return Err((-32602, "Invalid arguments: hours_back must be >= 1".to_string()));
+                return Err((
+                    -32602,
+                    "Invalid arguments: hours_back must be >= 1".to_string(),
+                ));
             }
             if parsed.limit == Some(0) {
                 return Err((-32602, "Invalid arguments: limit must be >= 1".to_string()));
             }
             if parsed.max_chars == Some(0) {
-                return Err((-32602, "Invalid arguments: max_chars must be >= 1".to_string()));
+                return Err((
+                    -32602,
+                    "Invalid arguments: max_chars must be >= 1".to_string(),
+                ));
             }
             backend
                 .recent_activity(RecentActivityRequest {
@@ -422,7 +445,10 @@ fn handle_tool_call(backend: &LocalMemoriesBackend, params: &Value) -> Result<Va
         "memories_list" => {
             let parsed: ListArgs = parse_strict_args(args)?;
             if parsed.max_results == Some(0) {
-                return Err((-32602, "Invalid arguments: max_results must be >= 1".to_string()));
+                return Err((
+                    -32602,
+                    "Invalid arguments: max_results must be >= 1".to_string(),
+                ));
             }
             backend
                 .list(ListMemoriesRequest {
@@ -446,10 +472,16 @@ fn handle_tool_call(backend: &LocalMemoriesBackend, params: &Value) -> Result<Va
         "memories_search" => {
             let parsed: SearchArgs = parse_strict_args(args)?;
             if parsed.max_results == Some(0) {
-                return Err((-32602, "Invalid arguments: max_results must be >= 1".to_string()));
+                return Err((
+                    -32602,
+                    "Invalid arguments: max_results must be >= 1".to_string(),
+                ));
             }
             if parsed.max_chars == Some(0) {
-                return Err((-32602, "Invalid arguments: max_chars must be >= 1".to_string()));
+                return Err((
+                    -32602,
+                    "Invalid arguments: max_chars must be >= 1".to_string(),
+                ));
             }
             backend
                 .search(SearchMemoriesRequest {
@@ -466,9 +498,6 @@ fn handle_tool_call(backend: &LocalMemoriesBackend, params: &Value) -> Result<Va
                 .map(|r| serde_json::to_value(r).unwrap())
         }
         "memories_add_ad_hoc_note" => {
-            if backend.config.read_only {
-                return Err((-32602, "Tool 'memories_add_ad_hoc_note' is disabled in --read-only mode".to_string()));
-            }
             let parsed: AddAdHocNoteArgs = parse_strict_args(args)?;
             if let Some(ref cat) = parsed.category {
                 const ALLOWED: &[&str] = &[
@@ -543,15 +572,16 @@ mod tests {
         let cache = tempdir().unwrap();
         let mem = home.path().join("memories");
         fs::create_dir_all(&mem).unwrap();
-        fs::write(mem.join("memory_summary.md"), "## User Profile\nRust fan.\n").unwrap();
+        fs::write(
+            mem.join("memory_summary.md"),
+            "## User Profile\nRust fan.\n",
+        )
+        .unwrap();
 
         let backend = LocalMemoriesBackend::new(BackendConfig {
             codex_home: home.path().to_path_buf(),
             memories_root: mem,
             cache_dir: cache.path().to_path_buf(),
-            read_only: false,
-            exclude_skysight: false,
-            redact_on_read: true,
         });
 
         let init = handle_json_line(

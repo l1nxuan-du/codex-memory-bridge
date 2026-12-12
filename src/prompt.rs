@@ -1,3 +1,6 @@
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 use serde_json::json;
 
 use crate::backend::{LocalMemoriesBackend, truncate_middle_chars_strict};
@@ -32,7 +35,7 @@ pub fn render_startup_memory_prompt(
     let header = format!(
         r#"## Memory (Codex Native Bridge)
 
-You are connected to the user's unified local Codex native memory store (`{base_path}`) via the `codex-memory` MCP server (which replaces this agent's standalone memory to prevent split-brain conflicts).
+You are connected to the user's unified local Codex native memory store (`{base_path}`) via the `codex-memory` MCP server.
 
 Use the injected MEMORY_SUMMARY as historical context: apply the user's actual preferences, corrections, decisions, and supported task scope. Its exact rollout, source, pull-request, discussion, and document pointers can guide independently useful work without extra lookup.
 - Read or search selectively via `memories_search` and `memories_read` when additional evidence, wording, chronology, or uncertainty could change your answer; otherwise do not retrieve history speculatively.
@@ -62,7 +65,8 @@ rollout_summaries/example.md:8-10|note=[used prior context]
 
     let mut pending_block = String::new();
     if !summary.pending_ad_hoc_notes.is_empty() {
-        pending_block.push_str("\n\n========= PENDING AD_HOC NOTES (LIVE OVERLAY) BEGINS =========\n");
+        pending_block
+            .push_str("\n\n========= PENDING AD_HOC NOTES (LIVE OVERLAY) BEGINS =========\n");
         for note in &summary.pending_ad_hoc_notes {
             pending_block.push_str(&format!(
                 "### {} ({})\n{}\n\n",
@@ -95,16 +99,18 @@ rollout_summaries/example.md:8-10|note=[used prior context]
         }
     }
 
-    let mut prompt = String::with_capacity(header.len() + summary_body.len() + summary_footer.len() + pending_block.len());
+    let mut prompt = String::with_capacity(
+        header.len() + summary_body.len() + summary_footer.len() + pending_block.len(),
+    );
     prompt.push_str(&header);
     prompt.push_str(&summary_body);
     prompt.push_str(summary_footer);
     prompt.push_str(&pending_block);
 
-    if let Some(cap) = max_total_chars {
-        if prompt.chars().count() > cap {
-            prompt = truncate_by_char_budget_middle(&prompt, cap);
-        }
+    if let Some(cap) = max_total_chars
+        && prompt.chars().count() > cap
+    {
+        prompt = truncate_by_char_budget_middle(&prompt, cap);
     }
 
     Ok(Some(prompt))
@@ -189,9 +195,6 @@ mod tests {
             codex_home: home.path().to_path_buf(),
             memories_root: mem,
             cache_dir: cache.path().to_path_buf(),
-            read_only: false,
-            exclude_skysight: false,
-            redact_on_read: true,
         });
 
         backend
@@ -213,7 +216,11 @@ mod tests {
         let ctx = claude_json["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .unwrap();
-        assert!(ctx.chars().count() <= 10_000, "Claude additionalContext exceeded 10k chars: {}", ctx.chars().count());
+        assert!(
+            ctx.chars().count() <= 10_000,
+            "Claude additionalContext exceeded 10k chars: {}",
+            ctx.chars().count()
+        );
         assert!(ctx.contains("HEAD_INFO"));
         assert!(ctx.contains("TAIL_INFO"));
         assert!(ctx.contains("PENDING AD_HOC NOTES"));

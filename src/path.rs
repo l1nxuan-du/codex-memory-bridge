@@ -1,3 +1,6 @@
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 use std::fs::{FileType, Metadata};
 use std::path::{Component, Path, PathBuf};
 
@@ -20,11 +23,10 @@ pub fn validate_memories_root(root: &Path) -> Result<(), MemoriesError> {
 /// Exact port of `codex-rs/ext/memories/src/local/path.rs` + `local.rs` scoped path resolution,
 /// strengthened with:
 /// - memories root symlink rejection;
-/// - case-insensitive `extensions/skysight` and `xcrun_db` exclusion (safe on macOS APFS!).
+/// - case-insensitive `xcrun_db` exclusion (safe on macOS APFS!).
 pub fn resolve_scoped_path(
     root: &Path,
     relative_path: Option<&str>,
-    exclude_skysight: bool,
 ) -> Result<PathBuf, MemoriesError> {
     validate_memories_root(root)?;
 
@@ -62,7 +64,7 @@ pub fn resolve_scoped_path(
         }
     }
 
-    if is_excluded_components(&normalized_components, exclude_skysight) {
+    if is_excluded_components(&normalized_components) {
         return Err(MemoriesError::NotFound {
             path: raw.to_string(),
         });
@@ -91,18 +93,11 @@ pub fn resolve_scoped_path(
     Ok(scoped_path)
 }
 
-fn is_excluded_components(components: &[&std::ffi::OsStr], exclude_skysight: bool) -> bool {
-    if components.len() == 1 && components[0].to_string_lossy().eq_ignore_ascii_case("xcrun_db") {
-        return true;
-    }
-    if exclude_skysight
-        && components.len() >= 2
-        && components[0].to_string_lossy().eq_ignore_ascii_case("extensions")
-        && components[1].to_string_lossy().eq_ignore_ascii_case("skysight")
-    {
-        return true;
-    }
-    false
+fn is_excluded_components(components: &[&std::ffi::OsStr]) -> bool {
+    components.len() == 1
+        && components[0]
+            .to_string_lossy()
+            .eq_ignore_ascii_case("xcrun_db")
 }
 
 pub fn metadata_or_none(path: &Path) -> Result<Option<Metadata>, MemoriesError> {
@@ -150,7 +145,7 @@ pub fn is_hidden_path(path: &Path) -> bool {
         .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
-pub fn is_excluded_path(root: &Path, path: &Path, exclude_skysight: bool) -> bool {
+pub fn is_excluded_path(root: &Path, path: &Path) -> bool {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let comps: Vec<&std::ffi::OsStr> = rel
         .components()
@@ -159,7 +154,7 @@ pub fn is_excluded_path(root: &Path, path: &Path, exclude_skysight: bool) -> boo
             _ => None,
         })
         .collect();
-    is_excluded_components(&comps, exclude_skysight)
+    is_excluded_components(&comps)
 }
 
 pub fn display_relative_path(root: &Path, path: &Path) -> String {

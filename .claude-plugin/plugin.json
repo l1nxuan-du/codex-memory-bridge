@@ -1,12 +1,12 @@
 {
   "name": "codex-memory",
-  "version": "0.1.1",
-  "description": "Lossless Rust MCP server and skill bridging OpenAI Codex native local memories (~/.codex/memories) and Chronicle/Skysight desktop activity summaries to other AI agents.",
+  "version": "0.2.0",
+  "description": "Rust MCP server and skill bridging OpenAI Codex native local memories (~/.codex/memories) and Chronicle/Skysight desktop activity summaries to other AI agents.",
   "author": {
     "name": "linxuan-du"
   },
   "repository": "https://github.com/l1nxuan-du/codex-memory-bridge",
-  "license": "MIT",
+  "license": "BSD-3-Clause-Attribution",
   "keywords": ["codex", "memory", "skysight", "chronicle", "mcp", "rust"],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json"

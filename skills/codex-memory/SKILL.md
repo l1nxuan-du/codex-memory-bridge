@@ -5,7 +5,7 @@ description: Use the local Codex native memory system (User Profile, long-term M
 
 # Codex Native Memory & Desktop Activity
 
-This skill bridges OpenAI Codex's native local memory store (`~/.codex/memories/`) into non-Codex agents with full lossless fidelity (User Profile, long-term memory, Chronicle/Skysight desktop activity summaries, distilled skills, and append-only write-back).
+This skill bridges OpenAI Codex's native local memory store (`~/.codex/memories/`) into non-Codex agents (User Profile, long-term memory, Chronicle/Skysight desktop activity summaries, distilled skills, and append-only write-back).
 
 ## Decision Boundary (aligned with Codex `read_path_v2.md`)
 
@@ -42,4 +42,4 @@ This skill bridges OpenAI Codex's native local memory store (`~/.codex/memories/
   - Provide a concise factual `note`, a descriptive `slug` (or exact `YYYY-MM-DDTHH-MM-SS-<slug>.md` `filename`), your `source_agent` name, and `category` (`preference`, `project_decision`, `environment`, `troubleshooting`, `workflow`, or `correction`).
   - If correcting or replacing an older fact, fill in `supersedes` explicitly.
   - Never include secrets, API keys, passwords, or private keys (the bridge rejects them across both body and metadata).
-  - Notes are append-only (`create_new(true)`) and immediately visible to other agents via `memories_get_summary`, while Codex Phase 2 absorbs them into `MEMORY.md` and `User Profile` on its next consolidation pass.
+  - Notes are append-only (`create_new(true)`) and immediately visible to other agents via `memories_get_summary`, while Codex handles subsequent consolidation.

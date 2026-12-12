@@ -1,3 +1,6 @@
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
@@ -9,10 +12,13 @@ use crate::error::MemoriesError;
 use crate::path::{
     is_hidden_path, metadata_or_none, read_sorted_dir_entries, reject_symlink, resolve_scoped_path,
 };
+use crate::redact::redact_secrets_preserving_lines;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ActivityGranularity {
+    #[default]
     Auto,
     #[serde(rename = "6h")]
     SixHour,
@@ -20,25 +26,15 @@ pub enum ActivityGranularity {
     TenMin,
 }
 
-impl Default for ActivityGranularity {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ActivitySection {
     Overview,
+    #[default]
     MemorySummary,
     UserContext,
     Full,
-}
-
-impl Default for ActivitySection {
-    fn default() -> Self {
-        Self::MemorySummary
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -119,11 +115,8 @@ impl LocalMemoriesBackend {
         &self,
         request: RecentActivityRequest,
     ) -> Result<RecentActivityResponse, MemoriesError> {
-        let resources_dir = resolve_scoped_path(
-            self.root(),
-            Some("extensions/skysight/resources"),
-            self.config.exclude_skysight,
-        )?;
+        let resources_dir =
+            resolve_scoped_path(self.root(), Some("extensions/skysight/resources"))?;
         let now_utc = Utc::now();
         let cutoff_utc = now_utc - Duration::hours(i64::from(request.hours_back.max(1)));
 
@@ -135,10 +128,10 @@ impl LocalMemoriesBackend {
                     if is_hidden_path(&path) || file_type.is_symlink() || !file_type.is_file() {
                         continue;
                     }
-                    if let Some(item) = parse_skysight_filename(&path) {
-                        if item.end_utc >= cutoff_utc {
-                            parsed.push(item);
-                        }
+                    if let Some(item) = parse_skysight_filename(&path)
+                        && item.end_utc >= cutoff_utc
+                    {
+                        parsed.push(item);
                     }
                 }
             }
@@ -165,7 +158,7 @@ impl LocalMemoriesBackend {
                 Ok(s) => s,
                 Err(_) => continue,
             };
-            let safe_full = self.maybe_redact_full(raw);
+            let safe_full = redact_secrets_preserving_lines(&raw);
             let (fm, body) = split_frontmatter(&safe_full);
 
             if let Some(ref filter) = app_filter_lower {
@@ -224,7 +217,7 @@ impl LocalMemoriesBackend {
         };
 
         // Newest first
-        filtered.sort_by(|a, b| b.file.start_utc.cmp(&a.file.start_utc));
+        filtered.sort_by_key(|a| std::cmp::Reverse(a.file.start_utc));
 
         let total_matching = filtered.len();
         let limit = request.limit.clamp(1, 100);
@@ -254,9 +247,14 @@ impl LocalMemoriesBackend {
                             item.title = truncate_middle_chars_strict(&item.title, title_cap);
                         }
                         let mut rem = budget.saturating_sub(item.title.len() + 32);
-                        let desc_cap = if item.content.is_some() { rem / 3 } else { rem * 2 / 3 };
+                        let desc_cap = if item.content.is_some() {
+                            rem / 3
+                        } else {
+                            rem * 2 / 3
+                        };
                         if item.description.len() > desc_cap {
-                            item.description = truncate_middle_chars_strict(&item.description, desc_cap.max(16));
+                            item.description =
+                                truncate_middle_chars_strict(&item.description, desc_cap.max(16));
                         }
                         rem = rem.saturating_sub(item.description.len());
                         // Trim applications list to fit remaining metadata allowance
@@ -273,10 +271,10 @@ impl LocalMemoriesBackend {
                         }
                         item.applications = kept_apps;
                         rem = rem.saturating_sub(used_apps);
-                        if let Some(ref c) = item.content {
-                            if c.len() > rem {
-                                item.content = Some(truncate_middle_chars_strict(c, rem.max(24)));
-                            }
+                        if let Some(ref c) = item.content
+                            && c.len() > rem
+                        {
+                            item.content = Some(truncate_middle_chars_strict(c, rem.max(24)));
                         }
                     }
                 } else if used_chars + item_chars > request.max_chars {
@@ -286,8 +284,11 @@ impl LocalMemoriesBackend {
             }
 
             let actual_apps_len: usize = item.applications.iter().map(|a| a.len() + 4).sum();
-            let actual_chars =
-                item.title.len() + item.description.len() + actual_apps_len + item.content.as_deref().map_or(0, str::len) + 96;
+            let actual_chars = item.title.len()
+                + item.description.len()
+                + actual_apps_len
+                + item.content.as_deref().map_or(0, str::len)
+                + 96;
             used_chars += actual_chars;
 
             let start_local: DateTime<Local> = item.file.start_utc.with_timezone(&Local);
@@ -398,10 +399,10 @@ fn split_frontmatter(raw: &str) -> (SkysightFrontmatter, &str) {
 
 fn unquote_yaml(s: &str) -> String {
     let t = s.trim();
-    if (t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')) {
-        if t.len() >= 2 {
-            return t[1..t.len() - 1].to_string();
-        }
+    if ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+        && t.len() >= 2
+    {
+        return t[1..t.len() - 1].to_string();
     }
     t.to_string()
 }
@@ -466,7 +467,11 @@ mod tests {
         fs::create_dir_all(&res_dir).unwrap();
 
         // Non-ASCII filename must NEVER panic!
-        fs::write(res_dir.join("中文文件名非常长用来测试切分边界.md"), "ignored").unwrap();
+        fs::write(
+            res_dir.join("中文文件名非常长用来测试切分边界.md"),
+            "ignored",
+        )
+        .unwrap();
 
         let now = Utc::now();
         let gap_10m = now - Duration::hours(14); // Earlier gap with NO 6h coverage
@@ -474,10 +479,22 @@ mod tests {
         let inside_10m_safari = six_h_start + Duration::hours(2);
         let newer_10m = six_h_start + Duration::hours(6) + Duration::minutes(10);
 
-        let f_gap = format!("{}-GAAA-10min-memory-summary.md", gap_10m.format("%Y-%m-%dT%H-%M-%S"));
-        let f_6h = format!("{}-ABCD-6h-memory-summary.md", six_h_start.format("%Y-%m-%dT%H-%M-%S"));
-        let f_inside = format!("{}-EFGH-10min-memory-summary.md", inside_10m_safari.format("%Y-%m-%dT%H-%M-%S"));
-        let f_newer = format!("{}-IJKL-10min-memory-summary.md", newer_10m.format("%Y-%m-%dT%H-%M-%S"));
+        let f_gap = format!(
+            "{}-GAAA-10min-memory-summary.md",
+            gap_10m.format("%Y-%m-%dT%H-%M-%S")
+        );
+        let f_6h = format!(
+            "{}-ABCD-6h-memory-summary.md",
+            six_h_start.format("%Y-%m-%dT%H-%M-%S")
+        );
+        let f_inside = format!(
+            "{}-EFGH-10min-memory-summary.md",
+            inside_10m_safari.format("%Y-%m-%dT%H-%M-%S")
+        );
+        let f_newer = format!(
+            "{}-IJKL-10min-memory-summary.md",
+            newer_10m.format("%Y-%m-%dT%H-%M-%S")
+        );
 
         let sample = |title: &str, apps: &str| {
             format!(
@@ -485,18 +502,31 @@ mod tests {
             )
         };
 
-        fs::write(res_dir.join(&f_gap), sample("EarlierGap", "com.google.antigravity")).unwrap();
-        fs::write(res_dir.join(&f_6h), sample("SixHourArc", "com.google.antigravity")).unwrap();
-        fs::write(res_dir.join(&f_inside), sample("InsideSafari", "com.apple.Safari")).unwrap();
-        fs::write(res_dir.join(&f_newer), sample("NewerTenMin", "com.google.antigravity")).unwrap();
+        fs::write(
+            res_dir.join(&f_gap),
+            sample("EarlierGap", "com.google.antigravity"),
+        )
+        .unwrap();
+        fs::write(
+            res_dir.join(&f_6h),
+            sample("SixHourArc", "com.google.antigravity"),
+        )
+        .unwrap();
+        fs::write(
+            res_dir.join(&f_inside),
+            sample("InsideSafari", "com.apple.Safari"),
+        )
+        .unwrap();
+        fs::write(
+            res_dir.join(&f_newer),
+            sample("NewerTenMin", "com.google.antigravity"),
+        )
+        .unwrap();
 
         let backend = LocalMemoriesBackend::new(BackendConfig {
             codex_home: home.path().to_path_buf(),
             memories_root: mem,
             cache_dir: cache.path().to_path_buf(),
-            read_only: false,
-            exclude_skysight: false,
-            redact_on_read: true,
         });
 
         // 1. Unfiltered Auto keeps NewerTenMin, SixHourArc, AND EarlierGap (uncovered by any 6h), drops InsideSafari (covered by SixHourArc)

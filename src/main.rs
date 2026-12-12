@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -6,12 +8,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use codex_memory_bridge::activity::{ActivityGranularity, ActivitySection, RecentActivityRequest};
 use codex_memory_bridge::backend::{
     AddAdHocMemoryNoteRequest, BackendConfig, ListMemoriesRequest, LocalMemoriesBackend,
-    ReadMemoryRequest, SearchMatchMode, SearchMemoriesRequest, default_cache_dir,
-    default_codex_home, detect_memories_root, user_home_dir,
-};
-use codex_memory_bridge::install::{
-    DEFAULT_TARGET_AGENTS, InstallOptions, collect_status, default_magpie_bin, run_install,
-    run_uninstall,
+    ReadMemoryRequest, SearchMatchMode, SearchMemoriesRequest, default_codex_home,
 };
 use codex_memory_bridge::prompt::{PromptInjectFormat, format_prompt_inject};
 use codex_memory_bridge::{
@@ -23,33 +20,9 @@ use codex_memory_bridge::{
 #[command(
     name = "codex-memory-bridge",
     version,
-    about = "Lossless Rust MCP server & CLI bridging Codex native memories and Chronicle/Skysight activity summaries to other AI agents."
+    about = "Rust MCP server & CLI bridging Codex native memories and Chronicle/Skysight activity summaries to other AI agents."
 )]
 struct Cli {
-    /// Override CODEX_HOME (defaults to $CODEX_HOME or ~/.codex)
-    #[arg(long, env = "CODEX_HOME", global = true)]
-    codex_home: Option<PathBuf>,
-
-    /// Override memories root directory directly (defaults to config.toml version or <codex_home>/memories)
-    #[arg(long, global = true)]
-    memories_root: Option<PathBuf>,
-
-    /// Override external bridge cache directory (defaults to ~/.cache/codex-memory-bridge)
-    #[arg(long, global = true)]
-    cache_dir: Option<PathBuf>,
-
-    /// Disable ad-hoc note writing (read-only mode)
-    #[arg(long, global = true, default_value_t = false)]
-    read_only: bool,
-
-    /// Exclude Chronicle/Skysight desktop activity summaries
-    #[arg(long, global = true, default_value_t = false)]
-    exclude_skysight: bool,
-
-    /// Disable automatic secret redaction on reads
-    #[arg(long, global = true, default_value_t = false)]
-    no_redact: bool,
-
     #[command(subcommand)]
     command: Command,
 }
@@ -65,33 +38,7 @@ enum Command {
         format: CliPromptFormat,
     },
 
-    /// Install binary link, register MCP + Skill via Magpie, and automatically take over conflicting native agent memory systems
-    Install {
-        /// Target Magpie agent list (default excludes codex itself)
-        #[arg(long, default_value = DEFAULT_TARGET_AGENTS)]
-        agents: String,
-        /// Path to Magpie CLI binary (auto-detected per OS when omitted)
-        #[arg(long)]
-        magpie_bin: Option<PathBuf>,
-        /// Skip Magpie registration (only run local agent takeover & hooks where MCP already exists)
-        #[arg(long, default_value_t = false)]
-        skip_magpie: bool,
-        /// Preview actions without modifying files
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
-    },
-
-    /// Revert native agent memory takeovers from backup and unregister from Magpie
-    Uninstall {
-        #[arg(long)]
-        magpie_bin: Option<PathBuf>,
-        #[arg(long, default_value_t = false)]
-        skip_magpie: bool,
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
-    },
-
-    /// Inspect health of ~/.codex/memories/, Magpie registration, and every local agent's takeover status
+    /// Show the detected memory directory and summary availability
     Status,
 
     /// Read memory_summary.md plus any pending ad-hoc notes
@@ -203,27 +150,9 @@ enum CliSection {
     Full,
 }
 
-fn default_home_dir() -> PathBuf {
-    user_home_dir()
-}
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let codex_home = cli.codex_home.unwrap_or_else(default_codex_home);
-    let memories_root = cli
-        .memories_root
-        .clone()
-        .unwrap_or_else(|| detect_memories_root(&codex_home));
-    let cache_dir = cli.cache_dir.unwrap_or_else(default_cache_dir);
-
-    let backend = LocalMemoriesBackend::new(BackendConfig {
-        codex_home: codex_home.clone(),
-        memories_root,
-        cache_dir: cache_dir.clone(),
-        read_only: cli.read_only,
-        exclude_skysight: cli.exclude_skysight,
-        redact_on_read: !cli.no_redact,
-    });
+    let backend = LocalMemoriesBackend::new(BackendConfig::from_codex_home(default_codex_home()));
 
     let res: Result<(), String> = match cli.command {
         Command::Mcp => mcp::run_stdio_server(backend).map_err(|e| e.to_string()),
@@ -237,53 +166,13 @@ fn main() -> ExitCode {
                 .map(|s| println!("{s}"))
                 .map_err(|e| e.to_string())
         }
-        Command::Install {
-            agents,
-            magpie_bin,
-            skip_magpie,
-            dry_run,
-        } => {
-            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("codex-memory-bridge"));
-            let opts = InstallOptions {
-                home_dir: default_home_dir(),
-                codex_home,
-                memories_root_override: cli.memories_root,
-                binary_path: exe,
-                cache_dir,
-                magpie_bin: magpie_bin.unwrap_or_else(default_magpie_bin),
-                target_agents: agents,
-                read_only: cli.read_only,
-                exclude_skysight: cli.exclude_skysight,
-                no_redact: cli.no_redact,
-                skip_magpie,
-                dry_run,
-            };
-            run_install(&opts).map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap()))
-        }
-        Command::Uninstall {
-            magpie_bin,
-            skip_magpie,
-            dry_run,
-        } => {
-            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("codex-memory-bridge"));
-            let opts = InstallOptions {
-                home_dir: default_home_dir(),
-                codex_home,
-                memories_root_override: cli.memories_root,
-                binary_path: exe,
-                cache_dir,
-                magpie_bin: magpie_bin.unwrap_or_else(default_magpie_bin),
-                target_agents: DEFAULT_TARGET_AGENTS.to_string(),
-                read_only: cli.read_only,
-                exclude_skysight: cli.exclude_skysight,
-                no_redact: cli.no_redact,
-                skip_magpie,
-                dry_run,
-            };
-            run_uninstall(&opts).map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap()))
-        }
         Command::Status => {
-            let report = collect_status(&backend, &default_home_dir());
+            let root = backend.root();
+            let report = serde_json::json!({
+                "memories_root": root,
+                "memories_root_exists": root.is_dir(),
+                "memory_summary_exists": root.join("memory_summary.md").is_file(),
+            });
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
             Ok(())
         }

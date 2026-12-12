@@ -1,3 +1,6 @@
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 use thiserror::Error;
 
 /// Error variants aligned with `openai/codex` `codex-rs/ext/memories/src/backend.rs`
@@ -42,9 +45,6 @@ pub enum MemoriesError {
 
     #[error("all_within_lines.line_count must be a positive integer")]
     InvalidMatchWindow,
-
-    #[error("read-only mode is enabled; writing ad-hoc notes is disabled")]
-    ReadOnly,
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

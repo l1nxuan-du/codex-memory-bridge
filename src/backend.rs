@@ -1,3 +1,6 @@
+// Copyright (c) 2026 linxuan-du
+// SPDX-License-Identifier: BSD-3-Clause-Attribution
+
 use std::borrow::Cow;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -33,9 +36,6 @@ pub struct BackendConfig {
     pub codex_home: PathBuf,
     pub memories_root: PathBuf,
     pub cache_dir: PathBuf,
-    pub read_only: bool,
-    pub exclude_skysight: bool,
-    pub redact_on_read: bool,
 }
 
 impl BackendConfig {
@@ -46,9 +46,6 @@ impl BackendConfig {
             codex_home,
             memories_root,
             cache_dir,
-            read_only: false,
-            exclude_skysight: false,
-            redact_on_read: true,
         }
     }
 }
@@ -88,9 +85,7 @@ pub fn default_cache_dir() -> PathBuf {
             return PathBuf::from(trimmed).join("codex-memory-bridge");
         }
     }
-    user_home_dir()
-        .join(".cache")
-        .join("codex-memory-bridge")
+    user_home_dir().join(".cache").join("codex-memory-bridge")
 }
 
 /// Selects the active Codex memory directory matching Codex's own `config.toml`:
@@ -166,7 +161,8 @@ fn read_configured_memory_version(config_toml: &Path) -> Option<ConfiguredMemory
         if let Some((k, v)) = cleaned.split_once('=') {
             let key = k.trim();
             let val = v.trim().trim_matches('"').trim_matches('\'');
-            let is_version_key = (in_memories_table && key == "version") || key == "memories.version";
+            let is_version_key =
+                (in_memories_table && key == "version") || key == "memories.version";
             if is_version_key {
                 if val.eq_ignore_ascii_case("v2") || val == "2" {
                     return Some(ConfiguredMemoryVersion::V2);
@@ -214,14 +210,6 @@ impl LocalMemoriesBackend {
         &self.config.memories_root
     }
 
-    pub(crate) fn maybe_redact_full(&self, text: String) -> String {
-        if self.config.redact_on_read {
-            redact_secrets_preserving_lines(&text)
-        } else {
-            text
-        }
-    }
-
     fn ensure_cache_outside_codex(&self) -> Result<(), MemoriesError> {
         if path_is_inside(&self.config.cache_dir, &self.config.codex_home)
             || path_is_inside(&self.config.cache_dir, self.root())
@@ -235,13 +223,12 @@ impl LocalMemoriesBackend {
     }
 
     /// Exact port of `codex-rs/ext/memories/src/local/list.rs`.
-    pub fn list(&self, request: ListMemoriesRequest) -> Result<ListMemoriesResponse, MemoriesError> {
+    pub fn list(
+        &self,
+        request: ListMemoriesRequest,
+    ) -> Result<ListMemoriesResponse, MemoriesError> {
         let max_results = request.max_results.clamp(1, MAX_LIST_RESULTS);
-        let start = resolve_scoped_path(
-            self.root(),
-            request.path.as_deref(),
-            self.config.exclude_skysight,
-        )?;
+        let start = resolve_scoped_path(self.root(), request.path.as_deref())?;
         let start_index = parse_cursor(request.cursor.as_deref())?;
 
         let Some(metadata) = metadata_or_none(&start)? else {
@@ -261,7 +248,7 @@ impl LocalMemoriesBackend {
             for (path, file_type) in read_sorted_dir_entries(&start)? {
                 if is_hidden_path(&path)
                     || file_type.is_symlink()
-                    || is_excluded_path(self.root(), &path, self.config.exclude_skysight)
+                    || is_excluded_path(self.root(), &path)
                 {
                     continue;
                 }
@@ -312,31 +299,23 @@ impl LocalMemoriesBackend {
             return Err(MemoriesError::InvalidMaxLines);
         }
 
-        let mut path = resolve_scoped_path(
-            self.root(),
-            Some(request.path.as_str()),
-            self.config.exclude_skysight,
-        )?;
+        let mut path = resolve_scoped_path(self.root(), Some(request.path.as_str()))?;
         let mut normalized_rel = display_relative_path(self.root(), &path);
         let mut metadata = metadata_or_none(&path)?;
 
         // Issue #57091 fallback on normalized relative path (e.g. `./rollout_summaries/<note>.md`)
-        if metadata.is_none() {
-            if let Some(filename) = normalized_rel.strip_prefix("rollout_summaries/") {
-                if !filename.contains('/') && !filename.starts_with('.') {
-                    let fallback_rel = format!("extensions/ad_hoc/notes/{filename}");
-                    if let Ok(fallback_path) = resolve_scoped_path(
-                        self.root(),
-                        Some(fallback_rel.as_str()),
-                        self.config.exclude_skysight,
-                    ) {
-                        if let Some(fallback_meta) = metadata_or_none(&fallback_path)? {
-                            normalized_rel = fallback_rel;
-                            path = fallback_path;
-                            metadata = Some(fallback_meta);
-                        }
-                    }
-                }
+        if metadata.is_none()
+            && let Some(filename) = normalized_rel.strip_prefix("rollout_summaries/")
+            && !filename.contains('/')
+            && !filename.starts_with('.')
+        {
+            let fallback_rel = format!("extensions/ad_hoc/notes/{filename}");
+            if let Ok(fallback_path) = resolve_scoped_path(self.root(), Some(fallback_rel.as_str()))
+                && let Some(fallback_meta) = metadata_or_none(&fallback_path)?
+            {
+                normalized_rel = fallback_rel;
+                path = fallback_path;
+                metadata = Some(fallback_meta);
             }
         }
 
@@ -352,7 +331,7 @@ impl LocalMemoriesBackend {
 
         let raw_content = std::fs::read_to_string(&path)?;
         // Redact full file BEFORE line/token slicing (preserving exact line numbers).
-        let safe_full = self.maybe_redact_full(raw_content);
+        let safe_full = redact_secrets_preserving_lines(&raw_content);
 
         let start_byte = line_start_byte_offset(&safe_full, request.line_offset)?;
         let end_byte = line_end_byte_offset(&safe_full, start_byte, request.max_lines);
@@ -399,11 +378,7 @@ impl LocalMemoriesBackend {
 
         let max_results = request.max_results.clamp(1, MAX_SEARCH_RESULTS);
         let max_chars = request.max_chars.unwrap_or(DEFAULT_SEARCH_MAX_CHARS);
-        let start = resolve_scoped_path(
-            self.root(),
-            request.path.as_deref(),
-            self.config.exclude_skysight,
-        )?;
+        let start = resolve_scoped_path(self.root(), request.path.as_deref())?;
         let start_index = parse_cursor(request.cursor.as_deref())?;
 
         let Some(metadata) = metadata_or_none(&start)? else {
@@ -500,9 +475,7 @@ impl LocalMemoriesBackend {
         let mut pending = vec![current.to_path_buf()];
         while let Some(dir_path) = pending.pop() {
             for (path, _) in read_sorted_dir_entries(&dir_path)? {
-                if is_hidden_path(&path)
-                    || is_excluded_path(self.root(), &path, self.config.exclude_skysight)
-                {
+                if is_hidden_path(&path) || is_excluded_path(self.root(), &path) {
                     continue;
                 }
                 let Some(meta) = metadata_or_none(&path)? else {
@@ -533,7 +506,7 @@ impl LocalMemoriesBackend {
             Err(err) if err.kind() == std::io::ErrorKind::InvalidData => return Ok(()),
             Err(err) => return Err(err.into()),
         };
-        let content = self.maybe_redact_full(raw);
+        let content = redact_secrets_preserving_lines(&raw);
         let lines: Vec<&str> = content.lines().collect();
         let line_matches: Vec<Vec<bool>> = lines
             .iter()
@@ -628,9 +601,6 @@ impl LocalMemoriesBackend {
         &self,
         request: AddAdHocMemoryNoteRequest,
     ) -> Result<AddAdHocMemoryNoteResponse, MemoriesError> {
-        if self.config.read_only {
-            return Err(MemoriesError::ReadOnly);
-        }
         validate_memories_root(self.root())?;
 
         // Validate explicit filename upfront before any dedup or disk checks.
@@ -644,7 +614,8 @@ impl LocalMemoriesBackend {
         }
 
         // Validate metadata fields against control chars / injection.
-        let source_agent = sanitize_single_line_meta("source_agent", request.source_agent.as_deref())?;
+        let source_agent =
+            sanitize_single_line_meta("source_agent", request.source_agent.as_deref())?;
         let category = sanitize_single_line_meta("category", request.category.as_deref())?;
         let supersedes = sanitize_single_line_meta("supersedes", request.supersedes.as_deref())?;
 
@@ -661,12 +632,12 @@ impl LocalMemoriesBackend {
                 "note refused because final payload {reason}"
             )));
         }
-        if let Some(ref agent) = source_agent {
-            if let Some(reason) = detect_secret(agent) {
-                return Err(MemoriesError::WriteRejected(format!(
-                    "source_agent refused because it {reason}"
-                )));
-            }
+        if let Some(ref agent) = source_agent
+            && let Some(reason) = detect_secret(agent)
+        {
+            return Err(MemoriesError::WriteRejected(format!(
+                "source_agent refused because it {reason}"
+            )));
         }
 
         // Exact-content + semantic-metadata hash (case-sensitive, includes category & supersedes).
@@ -686,23 +657,22 @@ impl LocalMemoriesBackend {
         };
 
         // Explicit `filename` must honor Codex's native `create_new(true)` contract (never silently dedup).
-        if request.filename.is_none() && !request.force_duplicate {
-            if let Some(dup) = ledger.find_duplicate(&content_hash) {
-                let notes_dir_check = resolve_scoped_path(
-                    self.root(),
-                    Some("extensions/ad_hoc/notes"),
-                    false,
-                )?;
-                let existing_path = notes_dir_check.join(&dup.filename);
-                if let Some(meta) = metadata_or_none(&existing_path)? {
-                    if !meta.file_type().is_symlink() && meta.is_file() {
-                        return Ok(AddAdHocMemoryNoteResponse {
-                            filename: dup.filename.clone(),
-                            relative_path: format!("extensions/ad_hoc/notes/{}", dup.filename),
-                            deduplicated: true,
-                        });
-                    }
-                }
+        if request.filename.is_none()
+            && !request.force_duplicate
+            && let Some(dup) = ledger.find_duplicate(&content_hash)
+        {
+            let notes_dir_check =
+                resolve_scoped_path(self.root(), Some("extensions/ad_hoc/notes"))?;
+            let existing_path = notes_dir_check.join(&dup.filename);
+            if let Some(meta) = metadata_or_none(&existing_path)?
+                && !meta.file_type().is_symlink()
+                && meta.is_file()
+            {
+                return Ok(AddAdHocMemoryNoteResponse {
+                    filename: dup.filename.clone(),
+                    relative_path: format!("extensions/ad_hoc/notes/{}", dup.filename),
+                    deduplicated: true,
+                });
             }
         }
 
@@ -711,7 +681,11 @@ impl LocalMemoriesBackend {
         let (filename, mut file) = match request.filename {
             Some(explicit) => {
                 let target = notes_dir.join(&explicit);
-                let file = match OpenOptions::new().write(true).create_new(true).open(&target) {
+                let file = match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                {
                     Ok(f) => f,
                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                         return Err(MemoriesError::AdHocNoteAlreadyExists { filename: explicit });
@@ -742,7 +716,11 @@ impl LocalMemoriesBackend {
                     let candidate = format!("{ts}-{slug}.md");
                     validate_ad_hoc_filename(&candidate)?;
                     let target = notes_dir.join(&candidate);
-                    match OpenOptions::new().write(true).create_new(true).open(&target) {
+                    match OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                    {
                         Ok(f) => {
                             chosen = Some((candidate, f));
                             break;
@@ -796,7 +774,7 @@ impl LocalMemoriesBackend {
         &self,
         include_pending_notes: bool,
     ) -> Result<SummaryResponse, MemoriesError> {
-        let summary_path = resolve_scoped_path(self.root(), Some("memory_summary.md"), false)?;
+        let summary_path = resolve_scoped_path(self.root(), Some("memory_summary.md"))?;
         let summary_meta = metadata_or_none(&summary_path)?;
 
         let (summary_text, summary_mtime, summary_truncated) = match summary_meta {
@@ -808,7 +786,7 @@ impl LocalMemoriesBackend {
                     });
                 }
                 let raw = std::fs::read_to_string(&summary_path)?;
-                let safe_full = self.maybe_redact_full(raw);
+                let safe_full = redact_secrets_preserving_lines(&raw);
                 let trimmed = safe_full.trim();
                 let (clipped, trunc) = truncate_middle_by_tokens(trimmed, SUMMARY_TOKEN_LIMIT);
                 (clipped, meta.modified().ok(), trunc)
@@ -834,13 +812,12 @@ impl LocalMemoriesBackend {
     /// Lists all notes in `extensions/ad_hoc/notes/` using unified scoped path checks and
     /// honest consolidation status (`pending_consolidation` / `unconfirmed_race_window` / `unconfirmed_older`).
     pub fn list_pending_notes(&self, limit: usize) -> Result<PendingNotesResponse, MemoriesError> {
-        let summary_path = resolve_scoped_path(self.root(), Some("memory_summary.md"), false)?;
+        let summary_path = resolve_scoped_path(self.root(), Some("memory_summary.md"))?;
         let summary_mtime = metadata_or_none(&summary_path)?
             .filter(|m| !m.file_type().is_symlink() && m.is_file())
             .and_then(|m| m.modified().ok());
 
-        let notes_dir =
-            resolve_scoped_path(self.root(), Some("extensions/ad_hoc/notes"), false)?;
+        let notes_dir = resolve_scoped_path(self.root(), Some("extensions/ad_hoc/notes"))?;
         let mut items = Vec::new();
         if let Some(dir_meta) = metadata_or_none(&notes_dir)? {
             reject_symlink("extensions/ad_hoc/notes", &dir_meta)?;
@@ -859,7 +836,7 @@ impl LocalMemoriesBackend {
                     let mtime = metadata_or_none(&path)?.and_then(|m| m.modified().ok());
                     let status = classify_note_status(mtime, summary_mtime);
                     let raw = std::fs::read_to_string(&path).unwrap_or_default();
-                    let safe = self.maybe_redact_full(raw);
+                    let safe = redact_secrets_preserving_lines(&raw);
                     let preview = truncate_middle_chars_strict(safe.trim(), 400);
                     items.push(AdHocNoteRecord {
                         filename: name.clone(),
@@ -887,8 +864,7 @@ impl LocalMemoriesBackend {
         &self,
         summary_mtime: Option<SystemTime>,
     ) -> Result<Vec<PendingNoteOverlay>, MemoriesError> {
-        let notes_dir =
-            resolve_scoped_path(self.root(), Some("extensions/ad_hoc/notes"), false)?;
+        let notes_dir = resolve_scoped_path(self.root(), Some("extensions/ad_hoc/notes"))?;
         let Some(dir_meta) = metadata_or_none(&notes_dir)? else {
             return Ok(Vec::new());
         };
@@ -914,7 +890,7 @@ impl LocalMemoriesBackend {
                 continue;
             }
             let raw = std::fs::read_to_string(&path).unwrap_or_default();
-            let safe = self.maybe_redact_full(raw);
+            let safe = redact_secrets_preserving_lines(&raw);
             let clipped = truncate_middle_chars_strict(safe.trim(), 1_200);
             out.push(PendingNoteOverlay {
                 filename: name.clone(),
@@ -931,7 +907,7 @@ impl LocalMemoriesBackend {
 
     /// Lists Codex auto-distilled skills under `memories/skills/*/SKILL.md` with full scoped path checks.
     pub fn list_skills(&self) -> Result<Vec<SkillEntry>, MemoriesError> {
-        let skills_dir = resolve_scoped_path(self.root(), Some("skills"), false)?;
+        let skills_dir = resolve_scoped_path(self.root(), Some("skills"))?;
         let Some(dir_meta) = metadata_or_none(&skills_dir)? else {
             return Ok(Vec::new());
         };
@@ -946,28 +922,29 @@ impl LocalMemoriesBackend {
                 continue;
             }
             let skill_file = path.join("SKILL.md");
-            if let Some(meta) = metadata_or_none(&skill_file)? {
-                if !meta.file_type().is_symlink() && meta.is_file() {
-                    let name = path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    let raw = std::fs::read_to_string(&skill_file).unwrap_or_default();
-                    let safe = self.maybe_redact_full(raw);
-                    let description = extract_frontmatter_field(&safe, "description")
-                        .unwrap_or_else(|| {
-                            safe.lines()
-                                .find(|l| !l.trim().is_empty() && !l.trim().starts_with("---"))
-                                .unwrap_or("")
-                                .trim()
-                                .to_string()
-                        });
-                    skills.push(SkillEntry {
-                        name: name.clone(),
-                        relative_path: format!("skills/{name}/SKILL.md"),
-                        description,
+            if let Some(meta) = metadata_or_none(&skill_file)?
+                && !meta.file_type().is_symlink()
+                && meta.is_file()
+            {
+                let name = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let raw = std::fs::read_to_string(&skill_file).unwrap_or_default();
+                let safe = redact_secrets_preserving_lines(&raw);
+                let description =
+                    extract_frontmatter_field(&safe, "description").unwrap_or_else(|| {
+                        safe.lines()
+                            .find(|l| !l.trim().is_empty() && !l.trim().starts_with("---"))
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
                     });
-                }
+                skills.push(SkillEntry {
+                    name: name.clone(),
+                    relative_path: format!("skills/{name}/SKILL.md"),
+                    description,
+                });
             }
         }
         Ok(skills)
@@ -1465,7 +1442,8 @@ impl SearchMatcher {
         self.queries
             .iter()
             .zip(flags)
-            .filter_map(|(q, &m)| m.then(|| q.clone()))
+            .filter(|&(_q, &m)| m)
+            .map(|(q, &_m)| q.clone())
             .collect()
     }
 }
@@ -1531,9 +1509,6 @@ mod tests {
             codex_home: home.path().to_path_buf(),
             memories_root: mem,
             cache_dir: cache.path().to_path_buf(),
-            read_only: false,
-            exclude_skysight: false,
-            redact_on_read: true,
         };
         (home, cache, LocalMemoriesBackend::new(cfg))
     }
@@ -1548,7 +1523,10 @@ mod tests {
             "[memories]\nversion = \"v2\"\n",
         )
         .unwrap();
-        assert_eq!(detect_memories_root(home.path()), home.path().join("memories_v2"));
+        assert_eq!(
+            detect_memories_root(home.path()),
+            home.path().join("memories_v2")
+        );
     }
 
     #[test]
@@ -1614,7 +1592,10 @@ mod tests {
             supersedes: None,
             force_duplicate: false,
         });
-        assert!(matches!(bad_explicit, Err(MemoriesError::InvalidFilename { .. })));
+        assert!(matches!(
+            bad_explicit,
+            Err(MemoriesError::InvalidFilename { .. })
+        ));
 
         // Valid explicit filename creates new file (no silent dedup)
         let ok_explicit = backend
@@ -1654,7 +1635,10 @@ mod tests {
                 max_tokens: 1000,
             })
             .unwrap();
-        assert_eq!(read.path, "extensions/ad_hoc/notes/2026-11-28T06-00-00-pem.md");
+        assert_eq!(
+            read.path,
+            "extensions/ad_hoc/notes/2026-11-28T06-00-00-pem.md"
+        );
         assert!(!read.content.contains("SECRET_MIDDLE_LINE"));
 
         // Middle truncation preserves both head and tail
@@ -1666,27 +1650,13 @@ mod tests {
     }
 
     #[test]
-    fn test_case_insensitive_skysight_exclusion_and_first_match_budget() {
-        let (_home, _cache, mut backend) = make_backend();
-        let sky = backend.root().join("extensions/skysight/resources");
-        fs::create_dir_all(&sky).unwrap();
-        fs::write(sky.join("a.md"), "desktop secret").unwrap();
+    fn test_first_match_budget() {
+        let (_home, _cache, backend) = make_backend();
         fs::write(
             backend.root().join("MEMORY.md"),
             format!("HIT {}\nHIT second\n", "z".repeat(2000)),
         )
         .unwrap();
-
-        backend.config.exclude_skysight = true;
-        // Uppercase variant must also be blocked (critical on case-insensitive APFS)
-        assert!(backend
-            .read(ReadMemoryRequest {
-                path: "EXTENSIONS/SKYSIGHT/resources/a.md".into(),
-                line_offset: 1,
-                max_lines: None,
-                max_tokens: 1000,
-            })
-            .is_err());
 
         // First match exceeding max_chars must be clipped AND cursor advances to 1
         let s = backend
