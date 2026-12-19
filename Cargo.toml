@@ -1,8 +1,8 @@
 [package]
 name = "codex-memory-bridge"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
-description = "Rust MCP server, optional startup prompt renderer, and CLI bridging OpenAI Codex native local memories (~/.codex/memories) and Chronicle/Skysight desktop activity summaries to other AI agents."
+description = "Share Codex's local memory and recent desktop activity with other AI agents via MCP."
 license = "BSD-3-Clause-Attribution"
 repository = "https://github.com/l1nxuan-du/codex-memory-bridge"
 keywords = ["codex", "mcp", "memory", "ai-agent", "rust"]
@@ -10,7 +10,6 @@ categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -37,7 +37,7 @@ async function setup(t) {
     child.on('close', code => resolve({ code, stdout, stderr }));
     child.stdin.end('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
   });
-  return { launch, dir, exe: join(dir, asset) };
+  return { launch, data, dir, exe: join(dir, asset) };
 }
 
 function initialized({ code, stdout, stderr }) {
@@ -69,4 +69,42 @@ test('fail closed on bad downloads without writing MCP output or cache files', a
     assert.equal(result.stdout, '');
     await assert.rejects(readFile(exe), { code: 'ENOENT' });
   }
+});
+
+test('prunes older cached versions only after current version is verified', async t => {
+  const { launch, data, dir } = await setup(t);
+  const binRoot = join(data, 'bin');
+  const outside = join(data, 'outside');
+  await mkdir(join(binRoot, 'v0.1.0', platform), { recursive: true });
+  await mkdir(join(binRoot, 'v0.2.0', platform), { recursive: true });
+  await mkdir(join(binRoot, 'custom'), { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(binRoot, 'v0.1.0', platform, asset), 'old');
+  await writeFile(join(binRoot, 'notes.txt'), 'keep');
+  await writeFile(join(outside, 'keep.txt'), 'safe');
+  let hasSymlink = false;
+  try {
+    await symlink(outside, join(binRoot, 'v0.1.2'));
+    hasSymlink = true;
+  } catch (err) {
+    if (err.code !== 'EPERM') throw err;
+  }
+  const kept = ['custom', 'notes.txt', ...(hasSymlink ? ['v0.1.2'] : [])];
+
+  const failed = await launch('corrupt');
+  assert.equal(failed.code, 1);
+  assert.deepEqual((await readdir(binRoot)).sort(), [...kept, 'v0.1.0', 'v0.2.0'].sort());
+
+  initialized(await launch('ok'));
+  assert.deepEqual((await readdir(binRoot)).sort(), [...kept, `v${version}`].sort());
+  assert.equal(await readFile(join(outside, 'keep.txt'), 'utf8'), 'safe');
+
+  await mkdir(join(binRoot, 'v0.1.1'), { recursive: true });
+  const staleTmp = join(dir, '.download-stale');
+  await mkdir(staleTmp, { recursive: true });
+  const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+  await utimes(staleTmp, tenMinutesAgo, tenMinutesAgo);
+  initialized(await launch('offline'));
+  assert.deepEqual((await readdir(binRoot)).sort(), [...kept, `v${version}`].sort());
+  assert.deepEqual((await readdir(dir)).sort(), [asset, 'sha256']);
 });

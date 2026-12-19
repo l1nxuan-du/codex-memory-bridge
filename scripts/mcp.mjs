@@ -3,7 +3,7 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
@@ -58,20 +58,67 @@ async function cached(exe, checksum) {
   }
 }
 
+async function waitForCached(exe, checksum) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      if (await cached(exe, checksum)) return true;
+    } catch (err) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+    }
+    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 75));
+  }
+  return false;
+}
+
+const STALE_DOWNLOAD_MS = 5 * 60 * 1000;
+
+async function pruneOldVersions(binRoot, currentDir, platformDir) {
+  try {
+    const entries = await readdir(binRoot, { withFileTypes: true });
+    await Promise.all(
+      entries
+        .filter(entry => entry.isDirectory() && entry.name !== currentDir && /^v\d+\.\d+\.\d+$/.test(entry.name))
+        .map(entry => rm(join(binRoot, entry.name), { recursive: true, force: true }).catch(() => {})),
+    );
+  } catch {}
+  try {
+    const now = Date.now();
+    const entries = await readdir(platformDir, { withFileTypes: true });
+    await Promise.all(
+      entries
+        .filter(entry => entry.isDirectory() && entry.name.startsWith('.download-'))
+        .map(async entry => {
+          const path = join(platformDir, entry.name);
+          const info = await stat(path).catch(() => null);
+          if (info && now - info.mtimeMs >= STALE_DOWNLOAD_MS) {
+            await rm(path, { recursive: true, force: true }).catch(() => {});
+          }
+        }),
+    );
+  } catch {}
+}
+
 async function resolveBridge() {
   const platform = `${process.platform}-${process.arch}`;
   const target = targets[platform];
-  if (!target) throw new Error(`Unsupported platform: ${platform}. See README for source builds.`);
+  if (!target) {
+    throw new Error(`Unsupported platform: ${platform} (supported: ${Object.keys(targets).join(', ')}).`);
+  }
   const manifest = new URL('../.claude-plugin/plugin.json', import.meta.url);
   const { version } = JSON.parse(await readFile(manifest, 'utf8'));
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid plugin version');
   const data = process.env.CLAUDE_PLUGIN_DATA || join(homedir(), '.cache', 'codex-memory-bridge');
   if (!isAbsolute(data)) throw new Error('CLAUDE_PLUGIN_DATA must be absolute');
-  const dir = join(data, 'bin', `v${version}`, platform);
+  const binRoot = join(data, 'bin');
+  const currentDir = `v${version}`;
+  const dir = join(binRoot, currentDir, platform);
   const asset = `codex-memory-bridge-${target}`;
   const exe = join(dir, asset);
   const checksum = join(dir, 'sha256');
-  if (await cached(exe, checksum)) return exe;
+  if (await cached(exe, checksum)) {
+    await pruneOldVersions(binRoot, currentDir, dir);
+    return exe;
+  }
 
   const base = `${repo}/releases/download/v${version}`;
   console.error(`[codex-memory] Fetching ${asset} from ${base}`);
@@ -93,15 +140,16 @@ async function resolveBridge() {
     await writeFile(staged, binary, { mode: 0o600 });
     await writeFile(join(tmp, 'sha256'), hash, { mode: 0o600 });
     await chmod(staged, 0o700);
-    await rename(staged, exe);
     await rename(join(tmp, 'sha256'), checksum);
+    await rename(staged, exe);
   } catch (err) {
     // Windows can refuse to replace an executable already running in another agent.
-    if (!(await cached(exe, checksum))) throw err;
+    if (!(await waitForCached(exe, checksum))) throw err;
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
   if (!(await cached(exe, checksum))) throw new Error('Invalid cached executable');
+  await pruneOldVersions(binRoot, currentDir, dir);
   return exe;
 }
 

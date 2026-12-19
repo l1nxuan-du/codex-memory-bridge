@@ -104,7 +104,7 @@ pub fn detect_memories_root(codex_home: &Path) -> PathBuf {
     }
     let v1 = codex_home.join("memories");
     let v2 = codex_home.join("memories_v2");
-    if v1.join("memory_summary.md").is_file() || v1.is_dir() {
+    if v1.is_dir() {
         v1
     } else if v2.is_dir() || is_memories_feature_enabled(&cfg_path) {
         v2
@@ -117,6 +117,7 @@ fn is_memories_feature_enabled(config_toml: &Path) -> bool {
     let Ok(raw) = std::fs::read_to_string(config_toml) else {
         return false;
     };
+    let mut in_root = true;
     let mut in_features = false;
     for line in raw.lines() {
         let cleaned = strip_toml_comment(line).trim();
@@ -124,13 +125,16 @@ fn is_memories_feature_enabled(config_toml: &Path) -> bool {
             continue;
         }
         if cleaned.starts_with('[') && cleaned.ends_with(']') {
+            in_root = false;
             in_features = cleaned[1..cleaned.len() - 1].trim() == "features";
             continue;
         }
         if let Some((k, v)) = cleaned.split_once('=') {
             let key = k.trim();
             let val = v.trim();
-            if ((in_features && key == "memories") || key == "features.memories") && val == "true" {
+            if ((in_features && key == "memories") || (in_root && key == "features.memories"))
+                && val == "true"
+            {
                 return true;
             }
         }
@@ -146,6 +150,7 @@ enum ConfiguredMemoryVersion {
 
 fn read_configured_memory_version(config_toml: &Path) -> Option<ConfiguredMemoryVersion> {
     let raw = std::fs::read_to_string(config_toml).ok()?;
+    let mut in_root = true;
     let mut in_memories_table = false;
     for line in raw.lines() {
         // Strip inline TOML comments (outside quotes)
@@ -154,6 +159,7 @@ fn read_configured_memory_version(config_toml: &Path) -> Option<ConfiguredMemory
             continue;
         }
         if cleaned.starts_with('[') && cleaned.ends_with(']') {
+            in_root = false;
             let section = cleaned[1..cleaned.len() - 1].trim();
             in_memories_table = section == "memories";
             continue;
@@ -162,7 +168,7 @@ fn read_configured_memory_version(config_toml: &Path) -> Option<ConfiguredMemory
             let key = k.trim();
             let val = v.trim().trim_matches('"').trim_matches('\'');
             let is_version_key =
-                (in_memories_table && key == "version") || key == "memories.version";
+                (in_memories_table && key == "version") || (in_root && key == "memories.version");
             if is_version_key {
                 if val.eq_ignore_ascii_case("v2") || val == "2" {
                     return Some(ConfiguredMemoryVersion::V2);
@@ -1295,7 +1301,7 @@ fn format_ad_hoc_note_body(
     if let Some(sup) = supersedes {
         meta_lines.push(format!("supersedes: {}", yaml_quote(sup)));
     }
-    if meta_lines.is_empty() || note.starts_with("---\n") {
+    if meta_lines.is_empty() {
         let mut s = note.to_string();
         if !s.ends_with('\n') {
             s.push('\n');
@@ -1306,6 +1312,18 @@ fn format_ad_hoc_note_body(
         "recorded_at: {}",
         yaml_quote(&Local::now().to_rfc3339())
     ));
+    if let Some((existing_header, body)) = split_yaml_frontmatter(note) {
+        let mut combined_header = existing_header.trim_end().to_string();
+        if !combined_header.is_empty() {
+            combined_header.push('\n');
+        }
+        combined_header.push_str(&meta_lines.join("\n"));
+        let mut out = format!("---\n{combined_header}\n---\n{body}");
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        return out;
+    }
     format!("---\n{}\n---\n\n{}\n", meta_lines.join("\n"), note)
 }
 
@@ -1380,10 +1398,29 @@ fn format_system_time_local(st: SystemTime) -> String {
     dt.to_rfc3339()
 }
 
+pub(crate) fn split_yaml_frontmatter(raw: &str) -> Option<(&str, &str)> {
+    let rest = raw
+        .strip_prefix("---\r\n")
+        .or_else(|| raw.strip_prefix("---\n"))?;
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.strip_suffix('\n').unwrap_or(line);
+        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        if trimmed == "---" {
+            let header = rest[..offset]
+                .strip_suffix("\r\n")
+                .or_else(|| rest[..offset].strip_suffix('\n'))
+                .unwrap_or(&rest[..offset]);
+            let body = &rest[offset + line.len()..];
+            return Some((header, body));
+        }
+        offset += line.len();
+    }
+    None
+}
+
 fn extract_frontmatter_field(content: &str, field: &str) -> Option<String> {
-    let rest = content.strip_prefix("---\n")?;
-    let end = rest.find("\n---")?;
-    let header = &rest[..end];
+    let (header, _) = split_yaml_frontmatter(content)?;
     let prefix = format!("{field}:");
     for line in header.lines() {
         if let Some(val) = line.trim().strip_prefix(&prefix) {
@@ -1676,5 +1713,50 @@ mod tests {
         assert!(s.matches[0].content.len() <= 200);
         assert!(s.truncated);
         assert_eq!(s.next_cursor.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn test_crlf_skill_frontmatter_note_hr_metadata_and_profile_toml_scope() {
+        let (_home, _cache, backend) = make_backend();
+        // 1. CRLF SKILL.md frontmatter must extract description properly.
+        let skill_dir = backend.root().join("skills").join("win-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\r\nname: win-skill\r\ndescription: \"CRLF skill desc\"\r\n---\r\n\r\nBody\r\n",
+        )
+        .unwrap();
+        let skills = backend.list_skills().unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].description, "CRLF skill desc");
+
+        // 2. Horizontal rule `---\n` in note body must NOT silently drop explicit metadata.
+        let hr_note = backend
+            .add_ad_hoc_note(AddAdHocMemoryNoteRequest {
+                filename: None,
+                slug: Some("hr-meta".into()),
+                note: "---\nPrefer concise diffs.".into(),
+                source_agent: Some("claude".into()),
+                category: Some("preference".into()),
+                supersedes: Some("verbose diffs".into()),
+                force_duplicate: false,
+            })
+            .unwrap();
+        let written = fs::read_to_string(backend.root().join(&hr_note.relative_path)).unwrap();
+        assert!(written.contains("category: \"preference\""));
+        assert!(written.contains("supersedes: \"verbose diffs\""));
+        assert!(written.contains("Prefer concise diffs."));
+
+        // 3. Profile-scoped dotted keys in config.toml must NOT override root memory version.
+        let isolated = tempdir().unwrap();
+        fs::write(
+            isolated.path().join("config.toml"),
+            "[profiles.experiment]\nmemories.version = \"v2\"\nfeatures.memories = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_memories_root(isolated.path()),
+            isolated.path().join("memories")
+        );
     }
 }

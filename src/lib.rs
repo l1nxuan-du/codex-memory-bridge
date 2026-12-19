@@ -6,7 +6,6 @@ pub mod backend;
 pub mod error;
 pub mod mcp;
 pub mod path;
-pub mod prompt;
 pub mod redact;
 
 // Constants aligned with `openai/codex` `codex-rs/ext/memories/src/lib.rs`

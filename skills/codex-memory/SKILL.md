@@ -18,7 +18,7 @@ This skill bridges OpenAI Codex's native local memory store (`~/.codex/memories/
 
 ## Quick Memory Pass (Low-Token Workflow)
 
-1. **Start with L0 profile & index**: If `MEMORY_SUMMARY` was not already injected at session start, call `memories_get_summary` first. It returns `memory_summary.md` (User Profile, preferences, topic index) plus any recent ad-hoc notes not yet confirmed consolidated by Codex Phase 2.
+1. **Start with L0 profile & index**: Call `memories_get_summary` first when memory is relevant in a session. It returns `memory_summary.md` (User Profile, preferences, topic index) plus any recent ad-hoc notes not yet confirmed consolidated by Codex Phase 2.
 2. **Recent desktop activity (Chronicle / Skysight)**:
    - Call `memories_recent_activity` with `granularity: "auto"` (stitches matched `6h` arcs + uncovered/newer `10min` summaries in local timezone) and `section: "overview"` or `"memory_summary"`.
    - Use `section: "user_context"` to inspect newly observed recurring tools/workflows/collaborators.

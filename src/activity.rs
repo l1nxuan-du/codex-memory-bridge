@@ -367,14 +367,9 @@ struct SkysightFrontmatter {
 }
 
 fn split_frontmatter(raw: &str) -> (SkysightFrontmatter, &str) {
-    let Some(rest) = raw.strip_prefix("---\n") else {
+    let Some((header, body)) = crate::backend::split_yaml_frontmatter(raw) else {
         return (SkysightFrontmatter::default(), raw);
     };
-    let Some(end) = rest.find("\n---\n") else {
-        return (SkysightFrontmatter::default(), raw);
-    };
-    let header = &rest[..end];
-    let body = &rest[end + 5..];
 
     let mut fm = SkysightFrontmatter::default();
     for line in header.lines() {
@@ -556,5 +551,18 @@ mod tests {
             .unwrap();
         assert_eq!(safari.entries.len(), 1);
         assert_eq!(safari.entries[0].title, "InsideSafari");
+    }
+
+    #[test]
+    fn test_crlf_frontmatter_parsing() {
+        let raw = "---\r\ntitle: \"Windows Arc\"\r\ndescription: \"CRLF summary\"\r\napplications: [\"com.microsoft.VSCode\", \"com.google.Chrome\"]\r\n---\r\n\r\n## Memory summary\r\nWorked on Rust.\r\n";
+        let (fm, body) = split_frontmatter(raw);
+        assert_eq!(fm.title, "Windows Arc");
+        assert_eq!(fm.description, "CRLF summary");
+        assert_eq!(
+            fm.applications,
+            vec!["com.microsoft.VSCode", "com.google.Chrome"]
+        );
+        assert!(extract_memory_summary_section(body).contains("Worked on Rust."));
     }
 }
