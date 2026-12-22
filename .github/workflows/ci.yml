@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the unpacked plugin
+        if: runner.os == 'Linux'
+        run: |
+          sh scripts/package.sh "$RUNNER_TEMP/plugin.zip"
+          unzip -q "$RUNNER_TEMP/plugin.zip" -d "$RUNNER_TEMP/plugin"
+          BRIDGE_PLUGIN_DIR="$RUNNER_TEMP/plugin" node --test tests/plugin.test.mjs
+      - name: Test the source checkout
+        if: runner.os != 'Linux'
+        run: node --test tests/plugin.test.mjs

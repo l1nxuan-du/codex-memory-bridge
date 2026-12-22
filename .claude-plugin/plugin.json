@@ -1,0 +1,28 @@
+{
+  "name": "codex-memory",
+  "version": "1.0.0",
+  "description": "Load Codex memory instructions and the local summary at session start. Use native file tools for retrieval and updates.",
+  "author": {
+    "name": "linxuan-du"
+  },
+  "repository": "https://github.com/l1nxuan-du/codex-memory-bridge",
+  "license": "BSD-3-Clause-Attribution",
+  "keywords": [
+    "codex",
+    "memory",
+    "skysight",
+    "chronicle"
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.mjs\" claude"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "codex-memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "entry=\"$HOME/.config/magpie/library/plugins/codex-memory/scripts/session-start.mjs\"; if [ -f \"$HOME/.gemini/config/skills/codex-memory/.magpie-library\" ] && [ -f \"$entry\" ]; then node \"$entry\" antigravity; else echo '{}'; fi",
+        "timeout": 5
+      }
+    ]
+  }
+}
