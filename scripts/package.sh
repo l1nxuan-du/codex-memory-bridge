@@ -7,4 +7,4 @@ if [ -e "$archive" ] || [ -L "$archive" ]; then
   exit 1
 fi
 git archive --format=zip --output="$archive" "${2:-HEAD}" -- \
-  .claude-plugin scripts/session-start.mjs skills integrations LICENSE 'README*.md'
+  .claude-plugin scripts/session-start.mjs skills LICENSE 'README*.md'

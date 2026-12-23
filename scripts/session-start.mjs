@@ -7,15 +7,14 @@ import { isAbsolute, join } from 'node:path'
 const CLAUDE_CONTEXT_LIMIT = 10_000
 
 const format = process.argv[2] ?? 'plain'
-if (!['claude', 'antigravity', 'plain', 'instructions'].includes(format)) {
-  throw new Error('Expected claude, antigravity, plain or instructions')
+if (!['claude', 'plain'].includes(format)) {
+  throw new Error('Expected claude or plain')
 }
 
 const skill = readFileSync(new URL('../skills/codex-memory/SKILL.md', import.meta.url), 'utf8')
 const rules = skill.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim()
 
 function context() {
-  if (format === 'instructions') return rules
   const custom = process.env.CODEX_HOME
   const home = custom && isAbsolute(custom) ? custom : join(homedir(), '.codex')
   const root = join(home, 'memories')
@@ -44,8 +43,6 @@ function context() {
 const text = context()
 if (format === 'claude') {
   console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }))
-} else if (format === 'antigravity') {
-  console.log(JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] }))
 } else {
   console.log(text)
 }
