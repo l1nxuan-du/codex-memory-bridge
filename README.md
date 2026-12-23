@@ -20,11 +20,7 @@ In a [Claude Code terminal session](https://code.claude.com/docs/en/plugins/inst
 /plugin install l1nxuan-du/codex-memory-bridge
 ```
 
-## Usage
-
-Start a new session and ask about a decision from an earlier project. The assistant can search your local Codex memory for relevant details.
-
-The assistant can also save lasting preferences and project decisions for Codex to consolidate later.
+Start a new session and ask about an earlier project decision to verify it works; you can also ask the assistant to save lasting preferences or decisions for Codex to consolidate later.
 
 ## Contributing
 
