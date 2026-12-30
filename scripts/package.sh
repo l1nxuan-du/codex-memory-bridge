@@ -6,5 +6,11 @@ if [ -e "$archive" ] || [ -L "$archive" ]; then
   echo "Refusing to overwrite $archive" >&2
   exit 1
 fi
-git archive --format=zip --output="$archive" "${2:-HEAD}" -- \
-  .claude-plugin scripts/session-start.mjs skills LICENSE 'README*.md'
+ref=${2:-HEAD}
+set -- .claude-plugin 'scripts/*.mjs' skills LICENSE 'README*.md'
+# The v1 package also shipped a Magpie migration file.
+legacy=integrations/magpie-antigravity.json
+if git cat-file -e "$ref:$legacy" 2>/dev/null; then
+  set -- "$@" "$legacy"
+fi
+git archive --format=zip --output="$archive" "$ref" -- "$@"

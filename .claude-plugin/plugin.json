@@ -1,7 +1,7 @@
 {
   "name": "codex-memory",
-  "version": "1.0.0",
-  "description": "Load Codex memory instructions and the local summary at session start. Use native file tools for retrieval and updates.",
+  "version": "2.0.0",
+  "description": "Read Codex V1 or V2 memory and add notes on explicit request. Optionally import selected conversations for Codex to process in the background.",
   "author": {
     "name": "linxuan-du"
   },

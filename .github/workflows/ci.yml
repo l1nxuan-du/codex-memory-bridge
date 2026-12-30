@@ -14,18 +14,28 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
+        node: [22]
+        include:
+          - os: ubuntu-latest
+            node: 18
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
       - name: Test the unpacked plugin
         if: runner.os == 'Linux'
         run: |
           sh scripts/package.sh "$RUNNER_TEMP/plugin.zip"
           unzip -q "$RUNNER_TEMP/plugin.zip" -d "$RUNNER_TEMP/plugin"
-          BRIDGE_PLUGIN_DIR="$RUNNER_TEMP/plugin" node --test tests/plugin.test.mjs
+          BRIDGE_PLUGIN_DIR="$RUNNER_TEMP/plugin" node --test
+      - name: Test isolated imports with Codex App Server
+        if: runner.os == 'Linux' && matrix.node == 22
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund @openai/codex@0.180.0
+          export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
+          BRIDGE_PLUGIN_DIR="$RUNNER_TEMP/plugin" BRIDGE_TEST_CODEX=1 node --test tests/sync.test.mjs
       - name: Test the source checkout
         if: runner.os != 'Linux'
-        run: node --test tests/plugin.test.mjs
+        run: node --test
